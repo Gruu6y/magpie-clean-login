@@ -23,6 +23,7 @@ import {
   directoryBytes,
   findExecutable,
   isFingerprintModelInstalled,
+  impitFailureMessage,
   platformAsset,
   requiredDiskBytes,
   resolveBrowserAsset,
@@ -690,6 +691,14 @@ test("findExecutable finds the linux launcher at the extracted root", async () =
   // Either root-level name is a valid hit; it must not descend or miss them.
   const found = await findExecutable(root, "linux");
   expect([join(root, "camoufox"), exe]).toContain(found);
+});
+
+test("impit repair failures explain the cause and the next action", () => {
+  expect(impitFailureMessage({ code: "impit_package_missing" })).toContain("Reinstall or update");
+  expect(impitFailureMessage({ code: "impit_registry_unreachable", message: "offline" })).toContain("press Prepare again");
+  expect(impitFailureMessage({ code: "impit_integrity_mismatch" })).toContain("failed its integrity check");
+  expect(impitFailureMessage({ code: "impit_platform_unsupported" })).toContain(process.platform);
+  expect(impitFailureMessage({ code: "impit_download_failed", message: "connection reset" })).toContain("connection reset");
 });
 
 test("prepare refuses an unsupported platform before the disk check", async () => {
