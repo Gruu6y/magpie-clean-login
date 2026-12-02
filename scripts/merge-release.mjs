@@ -46,6 +46,13 @@ const RED = new Set(["failure", "cancelled", "timed_out", "action_required", "st
 // a tag -- that is exactly the kind of no-op release this script exists to avoid.
 const RELEASE_PATTERNS = [/^lib\//, /^ui\//, /^page\//, /^index\.mjs$/];
 
+const TRANSIENT_NETWORK_RE =
+  /TLS|unexpected EOF|\bEOF\b|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|connection reset|Could not resolve host|HTTP 50[234]|stream error|timeout awaiting response headers/i;
+
+export function isTransientNetworkError(message) {
+  return TRANSIENT_NETWORK_RE.test(String(message ?? ""));
+}
+
 export function needsRelease(files) {
   // An unreadable file list is treated as "assume it ships code": failing
   // closed here costs one extra version, failing open costs a missed update.
@@ -153,7 +160,9 @@ export async function runMergeRelease(options, deps) {
 }
 
 async function mergeReleaseCore(options, deps, stages) {
-  const { gitText, gitRun, ghJson, run, log, sleep, worktreePath, timeoutMs, pollMs } = deps;
+  const { gitText, gitRun, ghJson, run, log, sleep, worktreePath } = deps;
+  const timeoutMs = options.timeoutMs ?? deps.timeoutMs ?? 900_000;
+  const pollMs = options.pollMs ?? deps.pollMs ?? 15_000;
   const { pr, tag = true, keepWorktree = false } = options;
   const step = (name) => {
     stages.push(name);
@@ -244,6 +253,20 @@ async function mergeReleaseCore(options, deps, stages) {
     step("push-skipped");
   }
 
+  const pollTransient = async (label, deadline, fn) => {
+    try {
+      return { ok: true, value: fn() };
+    } catch (err) {
+      const msg = err?.message ?? String(err);
+      if (err instanceof Stopped || !isTransientNetworkError(msg) || deps.now() >= deadline) {
+        throw err;
+      }
+      log(`   transient network error polling ${label}, retrying: ${msg}`);
+      await sleep(pollMs);
+      return { ok: false };
+    }
+  };
+
   step("wait-for-ci");
   const deadline = deps.now() + timeoutMs;
   let checks = null;
@@ -252,18 +275,23 @@ async function mergeReleaseCore(options, deps, stages) {
     // while `gh pr view --json headRefOid` can keep answering with the old head
     // for a while afterwards. Reading that lagging value here once reported
     // "someone pushed" for the bump commit this script had just pushed itself.
-    const remote = gitText(["ls-remote", "origin", `refs/heads/${info.headRefName}`]);
-    const branchSha = String(remote ?? "").split(/\s+/)[0] || null;
+    const remoteRes = await pollTransient("branch ref", deadline, () => gitText(["ls-remote", "origin", `refs/heads/${info.headRefName}`]));
+    if (!remoteRes.ok) continue;
+    const branchSha = String(remoteRes.value ?? "").split(/\s+/)[0] || null;
     if (branchSha !== bumpSha) {
       throw new Stopped(stage(), `the branch is now ${short(branchSha)}, not the reviewed head ${short(bumpSha)}; someone pushed while this ran`);
     }
-    checks = summarizeChecks(ghJson(["api", `repos/__REPO__/commits/${bumpSha}/check-runs`]));
+    const checksRes = await pollTransient("checks", deadline, () => ghJson(["api", `repos/__REPO__/commits/${bumpSha}/check-runs`]));
+    if (!checksRes.ok) continue;
+    checks = summarizeChecks(checksRes.value);
     if (checks.failed.length > 0) throw new Stopped(stage(), `checks failed: ${checks.failed.join(", ")}`);
     if (checks.green) {
       // `gh pr merge --rebase` merges whatever the PR points at, and that ref
       // lags the branch we just pushed. Merging before it catches up would
       // silently drop the version commit, so wait for the two to agree.
-      const head = ghJson(["pr", "view", String(pr), "--json", "headRefOid"]);
+      const headRes = await pollTransient("PR head", deadline, () => ghJson(["pr", "view", String(pr), "--json", "headRefOid"]));
+      if (!headRes.ok) continue;
+      const head = headRes.value;
       if (head?.headRefOid === bumpSha) break;
       if (deps.now() >= deadline) {
         throw new Stopped(stage(), `checks are green but the PR head is still ${short(head?.headRefOid)}, not ${short(bumpSha)}; refusing to merge a head without the version`);
@@ -292,7 +320,9 @@ async function mergeReleaseCore(options, deps, stages) {
     step("wait-for-main-ci");
     const mainDeadline = deps.now() + timeoutMs;
     for (;;) {
-      const status = summarizeChecks(ghJson(["api", `repos/__REPO__/commits/${out.mergeCommit}/check-runs`]));
+      const statusRes = await pollTransient("main checks", mainDeadline, () => ghJson(["api", `repos/__REPO__/commits/${out.mergeCommit}/check-runs`]));
+      if (!statusRes.ok) continue;
+      const status = summarizeChecks(statusRes.value);
       if (status.failed.length > 0) throw new Stopped(stage(), `main pushed with failing checks: ${status.failed.join(", ")}`);
       if (status.green) break;
       if (deps.now() >= mainDeadline) throw new Stopped(stage(), `timed out waiting for main's checks: ${status.pending.join(", ")}`);
@@ -339,16 +369,36 @@ function realDeps(pr) {
       return { code: error?.status ?? 1, stdout: String(error?.stdout ?? "").trim(), stderr: String(error?.stderr ?? error?.message ?? "").trim() };
     }
   };
+  const sleepSync = (ms) => {
+    if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  };
+  const runWithTransientRetry = (retryable, exec) => {
+    const maxAttempts = retryable ? 3 : 1;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      const result = exec();
+      if (result.code === 0 || attempt === maxAttempts || !isTransientNetworkError(result.stderr)) {
+        return result;
+      }
+      sleepSync(500 * attempt);
+    }
+  };
   return {
     gitText: (args, options = {}) => {
-      const result = sh(["git", ...args], cwdOf(options), options);
+      const retryable = !options.allowFail && (args[0] === "fetch" || args[0] === "ls-remote" || args[0] === "show");
+      const result = runWithTransientRetry(retryable, () => sh(["git", ...args], cwdOf(options), options));
       if (result.code !== 0 && !options.allowFail) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
       return result.code === 0 ? result.stdout : null;
     },
-    gitRun: (args, options = {}, extra = {}) => sh(["git", ...args], cwdOf(options), extra),
+    gitRun: (args, options = {}, extra = {}) => {
+      const retryable = !extra.allowFail && args[0] === "fetch";
+      return runWithTransientRetry(retryable, () => sh(["git", ...args], cwdOf(options), extra));
+    },
     ghJson: (args, options = {}) => {
       const expanded = args.map((a) => (a.includes("__REPO__") ? a.replace("__REPO__", process.env.CL_REPO || repoSlug()) : a));
-      const result = sh([GH, ...expanded], cwdOf(options));
+      const isReadOnly =
+        (expanded[0] === "pr" && expanded[1] === "view") ||
+        (expanded[0] === "api" && !expanded.some((a) => a === "-X" || a === "--method" || a.startsWith("--method=")));
+      const result = runWithTransientRetry(isReadOnly, () => sh([GH, ...expanded], cwdOf(options)));
       // Name the command that actually ran: `args` still holds the __REPO__
       // placeholder, so printing it sends a stalled wait-for-ci to a path that
       // does not exist.
@@ -382,7 +432,7 @@ function repoSlug() {
   return match[1];
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const options = { pr: null, version: null, tag: true, release: null, keepWorktree: false, dryRun: false, timeoutMs: 900_000, pollMs: 15_000 };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -392,7 +442,14 @@ function parseArgs(argv) {
     else if (arg === "--no-release") options.release = false;
     else if (arg === "--keep-worktree") options.keepWorktree = true;
     else if (arg === "--dry-run") options.dryRun = true;
-    else if (arg === "--timeout") options.timeoutMs = Number(argv[++index]) * 1000;
+    else if (arg === "--timeout") {
+      const raw = argv[++index];
+      const seconds = Number(raw);
+      if (raw === undefined || String(raw).trim() === "" || !Number.isFinite(seconds) || seconds <= 0) {
+        throw new Stopped("args", `--timeout requires a positive number of seconds, got ${JSON.stringify(raw)}`);
+      }
+      options.timeoutMs = seconds * 1000;
+    }
     else if (arg === "--help" || arg === "-h") options.help = true;
     else if (/^\d+$/.test(arg)) options.pr = arg;
     else throw new Stopped("args", `unknown argument ${arg}`);

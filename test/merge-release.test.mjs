@@ -8,8 +8,10 @@ import { join } from "node:path";
 import {
   Stopped,
   checkVersionOnlyChange,
+  isTransientNetworkError,
   needsRelease,
   nextPatch,
+  parseArgs,
   planText,
   runMergeRelease,
   summarizeChecks,
@@ -417,3 +419,191 @@ test("a previous failed run's worktree is cleared before checkout", async () => 
   expect(removes[0]).toContain(worktreePath);
   expect(calls.git.some((a) => a[0] === "worktree" && a[1] === "add")).toBe(true);
 });
+
+test("isTransientNetworkError classifies transient TLS/HTTP/network errors and excludes non-transient errors", () => {
+  for (const msg of [
+    "TLS handshake timeout",
+    "unexpected EOF",
+    "read: EOF",
+    "ECONNRESET",
+    "connect ETIMEDOUT",
+    "getaddrinfo EAI_AGAIN api.github.com",
+    "socket hang up",
+    "connection reset by peer",
+    "Could not resolve host: github.com",
+    "HTTP 502 Bad Gateway",
+    "HTTP 503 Service Unavailable",
+    "HTTP 504 Gateway Timeout",
+    "stream error: INTERNAL_ERROR",
+    "net/http: timeout awaiting response headers",
+  ]) {
+    expect(isTransientNetworkError(msg)).toBe(true);
+  }
+  for (const msg of ["HTTP 401 Unauthorized", "HTTP 404 Not Found", "permission denied", ""]) {
+    expect(isTransientNetworkError(msg)).toBe(false);
+  }
+});
+
+test("parseArgs validates --timeout requires a positive finite number", () => {
+  expect(parseArgs(["64", "--timeout", "120"]).timeoutMs).toBe(120_000);
+  for (const bad of [["64", "--timeout"], ["64", "--timeout", "0"], ["64", "--timeout", "-5"], ["64", "--timeout", "abc"], ["64", "--timeout", "Infinity"], ["64", "--timeout", ""]]) {
+    const err = (() => {
+      try {
+        parseArgs(bad);
+        return null;
+      } catch (e) {
+        return e;
+      }
+    })();
+    expect(err).toBeInstanceOf(Stopped);
+    expect(err.stage).toBe("args");
+  }
+});
+
+test("runMergeRelease honors options.timeoutMs and options.pollMs when deps omits them", async () => {
+  let clock = 0;
+  let apiCalls = 0;
+  const sleeps = [];
+  const { deps, calls } = fixture({
+    now: () => clock,
+  });
+  const depsWithoutTimeoutOrPoll = { ...deps };
+  delete depsWithoutTimeoutOrPoll.timeoutMs;
+  delete depsWithoutTimeoutOrPoll.pollMs;
+  depsWithoutTimeoutOrPoll.sleep = async (ms) => {
+    sleeps.push(ms);
+    clock += 2_000;
+  };
+  const originalGhJson = depsWithoutTimeoutOrPoll.ghJson;
+  depsWithoutTimeoutOrPoll.ghJson = (args) => {
+    if (args[0] === "api") {
+      apiCalls += 1;
+      // Stay pending past 1000ms (2000ms), succeed at 4000ms (< 5000ms).
+      if (apiCalls < 3) {
+        return { check_runs: [{ name: "test", status: "in_progress", conclusion: null }] };
+      }
+    }
+    return originalGhJson(args);
+  };
+
+  const result = await runMergeRelease({ pr: 64, timeoutMs: 5_000, pollMs: 10 }, depsWithoutTimeoutOrPoll);
+  expect(result.mergeCommit).toBe(MERGED);
+  expect(sleeps).toEqual([10, 10]);
+  expect(calls.merges.length).toBe(1);
+
+  // Also verify timeout at options.timeoutMs (5000ms) when checks remain pending.
+  let clock2 = 0;
+  const sleeps2 = [];
+  const f2 = fixture({
+    checks: [{ name: "test", status: "in_progress", conclusion: null }],
+    now: () => clock2,
+  });
+  const deps2 = { ...f2.deps };
+  delete deps2.timeoutMs;
+  delete deps2.pollMs;
+  deps2.sleep = async (ms) => {
+    sleeps2.push(ms);
+    clock2 += 2_500;
+  };
+  const err = await runMergeRelease({ pr: 64, timeoutMs: 5_000, pollMs: 10 }, deps2).catch((e) => e);
+  expect(err).toBeInstanceOf(Stopped);
+  expect(err.stage).toBe("wait-for-ci");
+  expect(sleeps2).toEqual([10, 10]);
+});
+
+test("wait-for-ci and wait-for-main-ci recover from transient TLS and HTTP 502 errors", async () => {
+  const sleeps = [];
+  const logs = [];
+  const { deps, calls } = fixture();
+  deps.sleep = async (ms) => {
+    sleeps.push(ms);
+  };
+  deps.log = (line) => {
+    logs.push(line);
+  };
+
+  let lsRemoteFailures = 1;
+  const origGitText = deps.gitText;
+  deps.gitText = (args) => {
+    if (args[0] === "ls-remote" && args[1] === "origin" && lsRemoteFailures > 0) {
+      lsRemoteFailures -= 1;
+      throw new Error("fatal: unable to access '...': gnutls_handshake() failed: TLS connection was non-properly terminated");
+    }
+    return origGitText(args);
+  };
+
+  let prCheckFailures = 1;
+  let prViewFailures = 1;
+  let mainCheckFailures = 1;
+  const origGhJson = deps.ghJson;
+  deps.ghJson = (args) => {
+    if (args[0] === "api" && args[1].includes(BUMP) && prCheckFailures > 0) {
+      prCheckFailures -= 1;
+      throw new Error("gh api failed: HTTP 502 Bad Gateway");
+    }
+    if (args[0] === "pr" && args[1] === "view" && args.at(-1) === "headRefOid" && prViewFailures > 0) {
+      prViewFailures -= 1;
+      throw new Error("gh pr view failed: unexpected EOF");
+    }
+    if (args[0] === "api" && args[1].includes(MERGED) && mainCheckFailures > 0) {
+      mainCheckFailures -= 1;
+      throw new Error("gh api failed: HTTP 502 (TLS timeout awaiting response headers)");
+    }
+    return origGhJson(args);
+  };
+
+  const result = await runMergeRelease({ pr: 64, tag: true }, deps);
+  expect(result.mergeCommit).toBe(MERGED);
+  expect(result.tag).toBe("v0.1.92");
+  expect(calls.merges.length).toBe(1);
+  expect(sleeps).toEqual([1, 1, 1, 1]);
+  expect(logs.filter((l) => l.includes("transient network error")).length).toBe(4);
+});
+
+test("wait-for-ci and wait-for-main-ci stop immediately on non-transient errors like HTTP 401", async () => {
+  // 1. Non-transient error in wait-for-ci stops immediately without sleeping/retrying.
+  const sleeps1 = [];
+  const f1 = fixture();
+  f1.deps.sleep = async (ms) => {
+    sleeps1.push(ms);
+  };
+  let ciApiCalls = 0;
+  const origGh1 = f1.deps.ghJson;
+  f1.deps.ghJson = (args) => {
+    if (args[0] === "api" && args[1].includes(BUMP)) {
+      ciApiCalls += 1;
+      throw new Error("gh api failed: HTTP 401 Unauthorized");
+    }
+    return origGh1(args);
+  };
+  const err1 = await runMergeRelease({ pr: 64, tag: true }, f1.deps).catch((e) => e);
+  expect(err1).toBeInstanceOf(Stopped);
+  expect(err1.stage).toBe("wait-for-ci");
+  expect(err1.message).toContain("HTTP 401");
+  expect(ciApiCalls).toBe(1);
+  expect(sleeps1).toEqual([]);
+  expect(f1.calls.merges.length).toBe(0);
+
+  // 2. Non-transient error in wait-for-main-ci stops immediately without sleeping/retrying.
+  const sleeps2 = [];
+  const f2 = fixture();
+  f2.deps.sleep = async (ms) => {
+    sleeps2.push(ms);
+  };
+  let mainApiCalls = 0;
+  const origGh2 = f2.deps.ghJson;
+  f2.deps.ghJson = (args) => {
+    if (args[0] === "api" && args[1].includes(MERGED)) {
+      mainApiCalls += 1;
+      throw new Error("gh api failed: HTTP 401 Unauthorized");
+    }
+    return origGh2(args);
+  };
+  const err2 = await runMergeRelease({ pr: 64, tag: true }, f2.deps).catch((e) => e);
+  expect(err2).toBeInstanceOf(Stopped);
+  expect(err2.stage).toBe("wait-for-main-ci");
+  expect(err2.message).toContain("HTTP 401");
+  expect(mainApiCalls).toBe(1);
+  expect(sleeps2).toEqual([]);
+});
+

@@ -94,6 +94,17 @@ test("macos-e2e.yml workflow declares macOS E2E triggers, paths, runner, and art
     "lib/browser-launcher.mjs",
     "ui/embed-gate.js",
     "lib/server.mjs",
+    "lib/impit-native.mjs",
+    "lib/account-browser.mjs",
+    "lib/signin-flow.mjs",
+    "lib/signin-egress.mjs",
+    "lib/signin-writeback.mjs",
+    "lib/renew-hosting.mjs",
+    "lib/local-proxy-bridge.mjs",
+    "lib/native-signin.mjs",
+    "lib/magpie-cli.mjs",
+    "package.json",
+    "bun.lock",
   ]) {
     expect(yml).toContain(watchedPath);
   }
@@ -106,6 +117,21 @@ test("macos-e2e.yml workflow declares macOS E2E triggers, paths, runner, and art
   expect(yml).toContain("bun scripts/macos-e2e.mjs");
   expect(yml).toContain("actions/upload-artifact@v4");
   expect(yml).toContain("if: always()");
+});
+
+test("ci.yml defines node-cli-smoke on Node 20 without installing dependencies", () => {
+  const yml = readFileSync(join(REPO_ROOT, ".github", "workflows", "ci.yml"), "utf8");
+  expect(yml).toContain("node-cli-smoke:");
+  const smokeBlock = yml.slice(yml.indexOf("node-cli-smoke:"));
+  expect(smokeBlock).toContain("runs-on: ubuntu-latest");
+  expect(smokeBlock).toContain("actions/checkout@v6");
+  expect(smokeBlock).toContain("actions/setup-node@v6");
+  expect(smokeBlock).toContain('node-version: "20"');
+  expect(smokeBlock).not.toContain("bun install");
+  expect(smokeBlock).not.toContain("npm install");
+  expect(smokeBlock).toContain("node bin/clean-login.mjs --version");
+  expect(smokeBlock).toContain("node bin/clean-login.mjs --version --json");
+  expect(smokeBlock).toContain("node bin/clean-login.mjs help > /dev/null");
 });
 
 test("macos-debug.yml enforces manual dispatch only, actor SSH lock, read-only perms, and zero secrets", () => {
