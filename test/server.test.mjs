@@ -597,20 +597,40 @@ test("the token-bearing HTML document is never CORS-readable", async () => {
   }
 });
 
-// Guards against the Apple WKWebView / Safari opaque-sandbox CSP regression
-// caught on macos-latest (`wails://wails` and `magpie web`): bare `connect-src 'self';`
-// causes WebKit to block relative `/api/*` fetches inside `<iframe sandbox="allow-scripts">`.
-test("HTML CSP permits http/https connect-src for WKWebView opaque sandbox while keeping script/document locks", async () => {
+// WebKit's opaque sandbox needs explicit trust for CSS, the entry module and
+// its imports as well as HTTP(S) API/icon sources, including on Linux WebKit2.50.
+test("HTML CSP uses fresh matching nonces for sandbox assets while keeping security locks", async () => {
+  const seenNonces = new Set();
   for (const path of ["/", "/index.html"]) {
-    const res = await raw("GET", path, { origin: "null" });
-    expect(res.status).toBe(200);
-    const csp = res.headers["content-security-policy"] || "";
-    expect(csp).toContain("default-src 'self'");
-    expect(csp).toContain("connect-src 'self' http: https:;");
-    expect(csp).not.toContain("connect-src 'self';");
-    expect(csp).toContain("object-src 'none'");
-    expect(csp).toContain("base-uri 'none'");
-    expect(csp).toContain("form-action 'none'");
+    for (let response = 0; response < 2; response++) {
+      const res = await raw("GET", path, { origin: "null" });
+      expect(res.status).toBe(200);
+      const csp = res.headers["content-security-policy"] || "";
+      const directives = csp.split(";").map((directive) => directive.trim());
+      const nonce = csp.match(/script-src 'nonce-([A-Za-z0-9+/]{22}==)' 'strict-dynamic';/)?.[1];
+      expect(nonce).toBeTruthy();
+      expect(seenNonces.has(nonce)).toBe(false);
+      seenNonces.add(nonce);
+      expect(directives).toContain(`script-src 'nonce-${nonce}' 'strict-dynamic'`);
+      expect(directives).toContain(`style-src-elem 'nonce-${nonce}'`);
+      expect(directives).toContain("style-src 'self' 'unsafe-inline'");
+      expect(directives).toContain("style-src-attr 'unsafe-inline'");
+      expect(directives).toContain("default-src 'self'");
+      expect(directives).toContain("connect-src 'self' http: https:");
+      expect(directives).toContain("img-src 'self' http: https: data:");
+      expect(directives).toContain("font-src 'self'");
+      expect(directives).toContain("object-src 'none'");
+      expect(directives).toContain("base-uri 'none'");
+      expect(directives).toContain("form-action 'none'");
+      expect(res.body).toContain(`<link rel="stylesheet" href="style.css" nonce="${nonce}">`);
+      expect(res.body).toContain(`<script src="app.js" type="module" nonce="${nonce}"></script>`);
+      expect((res.body.match(/nonce="/g) || []).length).toBe(2);
+      expect(res.body).not.toContain("__CSP_NONCE__");
+      expect(res.body).not.toContain("__CLEAN_LOGIN_TOKEN__");
+      for (const key of Object.keys(res.headers)) {
+        expect(key.startsWith("access-control-")).toBe(false);
+      }
+    }
   }
 });
 
