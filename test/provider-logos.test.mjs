@@ -3,7 +3,7 @@
 // the installed magpie binary, read by `scripts/build-icons.mjs`. Every rule
 // below keeps those two from drifting into a brand nobody chose.
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import {
   USER_ICON_NAME,
   USER_ICON_URL_BASE,
   iconNameCandidates,
+  isSafeIconRef,
   loadIconManifest,
   providerLogo,
   readIconRefs,
@@ -321,6 +322,80 @@ describe("magpie's downloaded pictures are only read from magpie's icon folder",
     expect(available).toBe(false);
     expect(refs.size).toBe(0);
     expect(providerLogo({ id: "codex" }, { refs }).ref).toBe("codex-color");
+  });
+
+  test("isSafeIconRef, readIconRefs, and providerLogo reject SSRF/URL/scheme icon refs", () => {
+    expect(isSafeIconRef("openai")).toBe(true);
+    expect(isSafeIconRef("antigravity-color")).toBe(true);
+    expect(isSafeIconRef("file:0123456789abcdef.png")).toBe(true);
+
+    const poisoned = [
+      "http://127.0.0.1:8080/logo.png",
+      "https://evil.test/logo.svg",
+      "https://169.254.169.254/latest/meta-data",
+      "http://[::1]/logo.png",
+      "data:image/svg+xml,<svg/>",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "file:../../0123456789abcdef.png",
+      "file:0123456789abcdef.exe",
+      "//evil.test/logo.png",
+      "127.0.0.1",
+      " openai",
+      "",
+      null,
+    ];
+    for (const ref of poisoned) {
+      expect(isSafeIconRef(ref), String(ref)).toBe(false);
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), "clean-login-icon-ssrf-"));
+    try {
+      writeFileSync(
+        join(dir, "providers-state.json"),
+        JSON.stringify({
+          providers: {
+            presets: [{ id: "evil-preset", icon: "https://169.254.169.254/latest/meta-data" }],
+            plugins: [{ id: "evil-plugin", icon: "http://127.0.0.1:9000/x.png" }],
+            providers: [
+              {
+                id: "evil-provider",
+                icon: "data:image/svg+xml,<svg/>",
+                agents: [{ id: "evil-agent", icon: "javascript:alert(1)" }],
+              },
+              {
+                id: "evil-file",
+                icon: "file:///etc/passwd",
+              },
+              {
+                id: "good-provider",
+                icon: "openai",
+              },
+            ],
+          },
+        }),
+      );
+      const { refs } = readIconRefs({ MAGPIE_CACHE_DIR: dir });
+      expect(refs.has("evil-preset")).toBe(false);
+      expect(refs.has("evil-plugin")).toBe(false);
+      expect(refs.has("evil-provider")).toBe(false);
+      expect(refs.has("evil-agent")).toBe(false);
+      expect(refs.has("evil-file")).toBe(false);
+      expect(refs.get("good-provider")).toEqual({ ref: "openai", origin: "provider" });
+
+      // Even with a manually poisoned refs map, providerLogo refuses remote/unsafe src.
+      const manualPoison = new Map([
+        ["unknown-a", { ref: "https://evil.test/a.png", origin: "provider" }],
+        ["unknown-b", { ref: "http://127.0.0.1/b.png", origin: "provider" }],
+        ["unknown-c", { ref: "data:image/png;base64,AAAA", origin: "provider" }],
+        ["unknown-d", { ref: "file:///etc/passwd", origin: "provider" }],
+      ]);
+      for (const id of manualPoison.keys()) {
+        expect(providerLogo({ id }, { refs: manualPoison })).toBeNull();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -13,6 +13,7 @@ import {
   issueNewUrl,
   localized,
   oneLine,
+  redactIssueText,
 } from "../lib/issue-report.mjs";
 
 const provider = {
@@ -133,4 +134,100 @@ test("even a hostile note keeps the URL inside the launch budget", () => {
   const request = buildIssueRequest({ ...base, userNote: "🙂&\n".repeat(1500) });
   expect(request.url.length).toBeLessThanOrEqual(MAX_URL_CHARS);
   expect(isAllowedIssueUrl(request.url)).toBe(true);
+});
+
+test("sourceLine renders 已安装插件 when provider.pluginPackage is present or sources.pluginPackage is set", () => {
+  const fromProviderPkg = buildIssueReport({
+    ...base,
+    provider: {
+      ...provider,
+      sources: { local: true },
+      pluginPackage: "@gruu6y/page-clean-login",
+    },
+  });
+  expect(fromProviderPkg.body).toContain("本地注册表 · 已安装插件");
+
+  const fromSourcesFixture = buildIssueReport({
+    ...base,
+    provider: {
+      ...provider,
+      sources: { magpie: true, pluginPackage: true },
+      pluginPackage: "",
+    },
+  });
+  expect(fromSourcesFixture.body).toContain("magpie 名单 · 已安装插件");
+
+  const fromMarketCard = buildIssueReport({
+    ...base,
+    provider: {
+      ...provider,
+      sources: { local: false, magpie: false, market: true },
+      pluginPackage: "@example/market-plugin",
+    },
+  });
+  expect(fromMarketCard.body).toContain("magpie 市场");
+  expect(fromMarketCard.body).not.toContain("已安装插件");
+});
+
+test("redactIssueText scrubs emails, proxy credentials, sensitive URL params, and tokens while keeping safe URLs", () => {
+  expect(redactIssueText("Contact alice.bob+1@example.com for details")).toBe(
+    "Contact [redacted-email] for details",
+  );
+  expect(redactIssueText("proxy.example.com:8080:myuser:mypass failed")).toBe(
+    "[redacted-proxy] failed",
+  );
+  expect(redactIssueText("[2001:db8::1]:1080:myuser:mypass failed")).toBe(
+    "[redacted-proxy] failed",
+  );
+  expect(redactIssueText("myuser:mypass@proxy.example.com:8080 failed")).toBe(
+    "[redacted-proxy] failed",
+  );
+  expect(redactIssueText("http://myuser:mypass@127.0.0.1:8080/test")).toBe(
+    "[redacted-proxy]/test",
+  );
+  expect(
+    redactIssueText(
+      "Docs: https://github.com/Gruu6y/magpie-clean-login/issues and callback https://auth.example.com/cb?code=sec_123&access_token=tok_456&api_key=ak_789&state=ok",
+    ),
+  ).toBe(
+    "Docs: https://github.com/Gruu6y/magpie-clean-login/issues and callback https://auth.example.com/cb?code=[redacted]&access_token=[redacted]&api_key=[redacted]&state=ok",
+  );
+  expect(
+    redactIssueText(
+      "Auth Bearer eyJhbGciOiJIUzI1NiJ9.abc.def ghp_1234567890abcdef sk-proj-abcdef123456 AIzaSyAbcDef123456",
+    ),
+  ).toBe("Auth [redacted-token] [redacted-token] [redacted-token] [redacted-token]");
+});
+
+test("buildIssueReport redacts sensitive strings in userNote, pluginScan.error, and title/body fields", () => {
+  const report = buildIssueReport({
+    ...base,
+    userNote:
+      "Login failed for user@example.com via 10.0.0.2:8080:bob:secretpass with https://auth.example.com/cb?token=abc123&code=xyz789 and Bearer tok_live_123",
+    pluginScan: {
+      available: true,
+      scanned: false,
+      error: "scan failed with ghp_secret123456 and sk-secret123456 for ops@corp.test via alice:pass123@proxy.corp.test:3128",
+    },
+  });
+
+  for (const leaked of [
+    "user@example.com",
+    "secretpass",
+    "abc123",
+    "xyz789",
+    "tok_live_123",
+    "ghp_secret123456",
+    "sk-secret123456",
+    "ops@corp.test",
+    "pass123",
+  ]) {
+    expect(report.body).not.toContain(leaked);
+    expect(report.title).not.toContain(leaked);
+  }
+  expect(report.title).toContain("[redacted-email]");
+  expect(report.body).toContain("token=[redacted]");
+  expect(report.body).toContain("code=[redacted]");
+  expect(report.body).toContain("[redacted-proxy]");
+  expect(report.body).toContain("[redacted-token]");
 });

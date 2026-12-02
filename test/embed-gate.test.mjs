@@ -3,10 +3,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { embedAllowed } from "../ui/embed-gate.js";
+import { embedAllowed, hasBootProof } from "../ui/embed-gate.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8");
+const boot = readFileSync(join(root, "page", "boot.js"), "utf8");
 const html = readFileSync(join(root, "ui", "index.html"), "utf8");
 const css = readFileSync(join(root, "ui", "style.css"), "utf8");
 
@@ -164,4 +165,119 @@ test("the tabs scroll sideways instead of wrapping on a phone", () => {
   expect(tabs).toContain("overflow-x: auto");
   const tab = /\.tab \{[\s\S]*?\}/.exec(css)?.[0] || "";
   expect(tab).toContain("white-space: nowrap");
+});
+
+test("Firefox clickjacking hardening requires boot=1 proof or trusted http(s) referrer when ancestorOrigins is missing", () => {
+  const firefoxUa = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0";
+  const safariUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+
+  expect(hasBootProof("#providers=%7B%7D&boot=1")).toBe(true);
+  expect(hasBootProof("#boot=1")).toBe(true);
+  expect(hasBootProof("#providers=%7B%7D")).toBe(false);
+  expect(hasBootProof("")).toBe(false);
+  expect(boot).toContain("&boot=1");
+
+  // Firefox without ancestorOrigins, trusted referrer, or boot=1 proof is refused.
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "#providers=%7B%7D",
+      referrer: "",
+      userAgent: firefoxUa,
+    }),
+  ).toBe(false);
+
+  // Firefox with empty ancestorOrigins and no proof is also refused.
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      ancestorOrigins: [],
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "",
+      referrer: "wails://wails/",
+      userAgent: firefoxUa,
+    }),
+  ).toBe(false);
+
+  // Firefox with boot=1 hash proof from page/boot.js is allowed.
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "#providers=%7B%22v%22%3A1%7D&boot=1",
+      referrer: "",
+      userAgent: firefoxUa,
+    }),
+  ).toBe(true);
+
+  // Firefox with a trusted http(s) referrer (wails.localhost, tauri.localhost, or pageOrigin) is allowed.
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "",
+      referrer: "http://wails.localhost/plugin",
+      userAgent: firefoxUa,
+    }),
+  ).toBe(true);
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      pageOrigin: "https://magpie.example.com:8443",
+      hash: "",
+      referrer: "https://magpie.example.com:8443/app",
+      userAgent: firefoxUa,
+    }),
+  ).toBe(true);
+
+  // Non-Firefox (WebKit/WKWebView) without ancestorOrigins and without boot=1 stays allowed.
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "",
+      referrer: "",
+      userAgent: safariUa,
+    }),
+  ).toBe(true);
+});
+
+test("an untrusted http(s) referrer is refused on ALL browsers even with boot=1 or trusted ancestors", () => {
+  const firefoxUa = "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      ancestorOrigins: ["http://wails.localhost"],
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "#boot=1",
+      referrer: "https://evil.test/clickjack.html",
+      userAgent: "Mozilla/5.0 Chrome/130.0.0.0",
+    }),
+  ).toBe(false);
+  expect(
+    embedAllowed({
+      top: {},
+      self: {},
+      origin: "null",
+      pageOrigin: "http://127.0.0.1:3492",
+      hash: "#boot=1",
+      referrer: "http://evil.localhost/frame",
+      userAgent: firefoxUa,
+    }),
+  ).toBe(false);
 });
