@@ -1141,7 +1141,7 @@ test("a code method with an HTTP URL launches the browser when non-silent and cl
   expect(state.browserClosed).toBe(1);
 });
 
-test("SOCKS5 proxy exposes a credential-free egressWarning and write-back stores email", async () => {
+test("SOCKS4 proxy exposes a credential-free egressWarning and write-back stores email", async () => {
   const { env, controller } = await harness({
     methods: [
       browserMethod({
@@ -1151,7 +1151,7 @@ test("SOCKS5 proxy exposes a credential-free egressWarning and write-back stores
   });
   await controller.startSignIn({
     provider: "workbuddy",
-    proxy: { id: "p-s5", type: "socks5", host: "127.0.0.1", port: 1080, password: "secret" },
+    proxy: { id: "p-s4", type: "socks4", host: "127.0.0.1", port: 1080, password: "secret" },
   });
   expect(controller.status().egressWarning?.code).toBe("proxy_not_supported_for_plugin");
   expect(JSON.stringify(controller.status().egressWarning)).not.toContain("secret");
