@@ -439,6 +439,20 @@ test("the scoring launch passes its own navigation deadline to the launcher", as
   await controller.whenSettled();
 });
 
+test("the scoring launch forwards env to launchBrowser", async () => {
+  const customEnv = {
+    MAGPIE_CLEAN_LOGIN_DATA: "/isolated/data",
+    CLEAN_LOGIN_IMPIT_REGISTRY: "https://mirror.example.test",
+  };
+  const { controller, state, resolveScore } = await harness({ env: customEnv });
+  await controller.start({ id: "p1", name: "SG 01" });
+  expect(state.launched.env).toBe(customEnv);
+  expect(state.launched.env.MAGPIE_CLEAN_LOGIN_DATA).toBe("/isolated/data");
+  expect(state.launched.env.CLEAN_LOGIN_IMPIT_REGISTRY).toBe("https://mirror.example.test");
+  resolveScore({ score: 92, label: "优异", ip: "203.0.113.7" });
+  await controller.whenSettled();
+});
+
 test("a navigation warning reaches publicJob with only the safe fields", async () => {
   const score = { score: 92, label: "优异", ip: "203.0.113.7" };
   const { controller } = await harness({
