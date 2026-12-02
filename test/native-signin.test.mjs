@@ -312,3 +312,161 @@ test("a flow with proxy logs followed by an https sign-in link opens the https l
   expect(state.url).toBe(signInUrl);
   expect(opened).toEqual([signInUrl]);
 });
+
+test("unbuffered risk and paste prompts without trailing newlines match immediately and never duplicate risk answer", async () => {
+  const { controller, say, children } = harness();
+  await controller.start({ agent: "codex" });
+  say(0, "Sign in anyway? [y/N] ");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(children[0].written).toEqual(["y\n"]);
+  expect(controller.status().risk).toBe(true);
+
+  // Even if another risk-like newline finishes later, y\n is only written once.
+  say(0, "\nSign in anyway? [y/N]\n");
+  say(0, "Paste its whole address here:");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(children[0].written).toEqual(["y\n"]);
+  expect(controller.status().state).toBe("paste-required");
+  expect(controller.status().paste).toBe("callback");
+});
+
+test("CODE_LINE recognizes broadened device-code variants and publicState exposes both code and userCode", async () => {
+  for (const [line, expected] of [
+    ["confirm the code ABCD-1234", "ABCD-1234"],
+    ["Enter the code WXYZ-5678 in your browser", "WXYZ-5678"],
+    ["User code: EFGH-9012", "EFGH-9012"],
+    ["one-time code 1234-5678", "1234-5678"],
+  ]) {
+    expect(readNativeLine(line)).toEqual({ kind: "code", code: expected });
+  }
+
+  const { controller, say } = harness();
+  await controller.start({
+    agent: "copilot",
+    proxyMeta: { id: "p1", name: "SG-1", region: "SG", type: "socks5", password: "secret" },
+    account: { key: "copilot#1" },
+  });
+  say(0, "Installing Copilot...\n");
+  say(0, "https://github.com/login/device\n");
+  say(0, "One-time code: GH77-8899\n");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const state = controller.status();
+  expect(state.code).toBe("GH77-8899");
+  expect(state.userCode).toBe("GH77-8899");
+  expect(state.installing).toBe("Installing Copilot...");
+  expect(state.proxy).toEqual({ id: "p1", name: "SG-1", region: "SG", type: "socks5" });
+  expect(JSON.stringify(state)).not.toContain("secret");
+  expect(state.accountKey).toBe("copilot#1");
+});
+
+test("fail, cancel after terminal state, and close() tear down child process and browser", async () => {
+  const children = [];
+  let closedCount = 0;
+  const controller = createNativeSignIn({
+    spawn: () => {
+      const child = fakeChild();
+      children.push(child);
+      return child;
+    },
+    openBrowser: async () => ({
+      pid: 77,
+      warning: { code: "navigation_failed", status: 504, message: "slow" },
+      accountKey: "codex#acc1",
+      close: async () => {
+        closedCount += 1;
+      },
+    }),
+    cli: "magpie",
+  });
+
+  await controller.start({ agent: "codex" });
+  children[0].stdout.write("https://auth.openai.com/authorize\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(controller.status().warning).toEqual({ code: "navigation_failed", status: 504, message: "slow" });
+  expect(controller.status().accountKey).toBe("codex#acc1");
+
+  // Error line kills child and closes browser.
+  children[0].stdout.write("the sign-in timed out; start it again\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(controller.status().state).toBe("error");
+  expect(children[0].killed).toBe(true);
+  expect(closedCount).toBe(1);
+
+  // cancel() on already-terminal flow still invokes teardown safely.
+  children[0].killed = false;
+  const cancelled = controller.cancel();
+  expect(cancelled.state).toBe("error");
+  expect(children[0].killed).toBe(true);
+
+  // close() on an active flow kills child, closes browser, and clears timers.
+  await controller.start({ agent: "gemini" });
+  children[1].stdout.write("https://accounts.google.com/o/oauth2/auth\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await controller.close();
+  expect(children[1].killed).toBe(true);
+  expect(closedCount).toBe(2);
+  expect(controller.status().state).toBe("cancelled");
+});
+
+test("openBrowser onCallback auto-captures callback URL before or after paste-required and onSuccess runs best-effort", async () => {
+  const children = [];
+  let capturedOnCallback = null;
+  let browserClosed = 0;
+  const successCalls = [];
+  const controller = createNativeSignIn({
+    spawn: () => {
+      const child = fakeChild();
+      children.push(child);
+      return child;
+    },
+    openBrowser: async ({ onCallback }) => {
+      capturedOnCallback = onCallback;
+      return {
+        pid: 88,
+        accountKey: "codex#new1",
+        close: async () => {
+          browserClosed += 1;
+        },
+      };
+    },
+    onSuccess: async (info) => {
+      successCalls.push(info);
+      throw new Error("best effort sync error");
+    },
+    cli: "magpie",
+  });
+
+  await controller.start({
+    agent: "codex",
+    proxy: { id: "p1", host: "127.0.0.1", port: 8080, password: "pw" },
+    proxyMeta: { id: "p1", name: "P1", region: "US", type: "http" },
+  });
+  children[0].stdout.write("https://auth.openai.com/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\n");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  // Ignore invalid / non-loopback URLs.
+  capturedOnCallback("https://evil.example/cb?code=bad");
+  // Capture valid loopback callback BEFORE paste-required arrives.
+  capturedOnCallback("http://127.0.0.1:1455/auth/callback?code=ok&state=s1");
+  expect(children[0].written).toEqual([]);
+
+  // Now paste-required arrives without trailing newline -> auto-submits once!
+  children[0].stdout.write("Paste its whole address here:");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(children[0].written).toEqual(["http://127.0.0.1:1455/auth/callback?code=ok&state=s1\n"]);
+  expect(controller.status().state).toBe("waiting");
+
+  // Duplicate callback or second paste-required does not double-submit.
+  capturedOnCallback("http://127.0.0.1:1455/auth/callback?code=ok&state=s1");
+  expect(children[0].written).toHaveLength(1);
+
+  children[0].emit("close", 0);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(browserClosed).toBe(1);
+  expect(successCalls).toHaveLength(1);
+  expect(successCalls[0].agent).toBe("codex");
+  expect(successCalls[0].accountKey).toBe("codex#new1");
+  // Throwing inside onSuccess must never turn a completed sign-in into error.
+  expect(controller.status().state).toBe("done");
+});

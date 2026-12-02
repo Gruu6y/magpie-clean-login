@@ -17,6 +17,7 @@ let service;
 let port;
 let token;
 let tokenHeader;
+let clientHeader;
 
 // Injected so the suite never imports a provider plugin and never spawns a
 // child process. It reports one installed plugin entry that matches magpie's
@@ -44,8 +45,9 @@ const pluginScanner = {
 };
 
 beforeAll(async () => {
-  const { startServer, TOKEN_HEADER } = await import("../lib/server.mjs");
+  const { startServer, TOKEN_HEADER, CLIENT_HEADER } = await import("../lib/server.mjs");
   tokenHeader = TOKEN_HEADER;
+  clientHeader = CLIENT_HEADER;
   service = await startServer({
     port: 0,
     dataDir: join(tmp, "data"),
@@ -538,7 +540,7 @@ test("preflight OPTIONS /api/bootstrap is answered before the token gate", async
   expect(res.status).toBe(204);
   expect(res.headers["access-control-allow-origin"]).toBe("null");
   expect(res.headers["access-control-allow-methods"]).toBe("GET, POST, PATCH, DELETE");
-  expect(res.headers["access-control-allow-headers"]).toBe(`${tokenHeader}, content-type`);
+  expect(res.headers["access-control-allow-headers"]).toBe(`${tokenHeader}, ${clientHeader}, content-type`);
   expect(res.headers.vary).toBe("Origin");
 });
 
@@ -1265,6 +1267,147 @@ test("close() tears down signIn, nativeSignIn, environment and all other control
     await local.close();
     local = null;
     expect(preferCalls).toEqual(["signIn.close", "nativeSignIn.close", "environment.cancel"]);
+  } finally {
+    await local?.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("Anti-CSRF gate blocks cross-site state changes without client header, bad client headers, and no-cors/navigate modes", async () => {
+  const badClient = await raw("POST", "/api/proxies", {
+    ...auth(),
+    [clientHeader]: "0",
+    "content-type": "application/json",
+  }, JSON.stringify({}));
+  expect(badClient.status).toBe(403);
+  expect(JSON.parse(badClient.body).error).toBe("forbidden");
+
+  const crossSiteNoHeader = await raw("POST", "/api/proxies", {
+    ...auth(),
+    "sec-fetch-site": "cross-site",
+    "content-type": "application/json",
+  }, JSON.stringify({}));
+  expect(crossSiteNoHeader.status).toBe(403);
+  expect(JSON.parse(crossSiteNoHeader.body).error).toBe("forbidden");
+
+  const noCors = await raw("POST", "/api/proxies", {
+    ...auth(),
+    [clientHeader]: "1",
+    "sec-fetch-mode": "no-cors",
+    "content-type": "application/json",
+  }, JSON.stringify({}));
+  expect(noCors.status).toBe(403);
+  expect(JSON.parse(noCors.body).error).toBe("forbidden");
+
+  const navigate = await raw("DELETE", "/api/proxies/missing", {
+    ...auth(),
+    [clientHeader]: "1",
+    "sec-fetch-mode": "navigate",
+  });
+  expect(navigate.status).toBe(403);
+  expect(JSON.parse(navigate.body).error).toBe("forbidden");
+
+  // Opaque-origin sandboxed iframe / CLI sending client header passes CSRF gate.
+  const crossSiteWithHeader = await raw("DELETE", "/api/proxies/nonexistent", {
+    ...auth(),
+    origin: "null",
+    [clientHeader]: "1",
+    "sec-fetch-site": "cross-site",
+    "sec-fetch-mode": "cors",
+  });
+  expect(crossSiteWithHeader.status).toBe(404);
+});
+
+test("/provider-icon/ serves user icons with SVG sandbox CSP and GET /api/assets exposes recovered metadata", async () => {
+  const { startServer, TOKEN_HEADER } = await import("../lib/server.mjs");
+  const rootDir = mkdtempSync(join(tmpdir(), "clean-login-icon-assets-"));
+  const data = join(rootDir, "data");
+  const configDir = join(rootDir, "magpie-config");
+  const iconsDir = join(configDir, "icons");
+  await mkdir(iconsDir, { recursive: true });
+  await mkdir(data, { recursive: true });
+  await writeFile(join(iconsDir, "fedcba9876543210.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  let local;
+  try {
+    local = await startServer({
+      port: 0,
+      dataDir: data,
+      env: {
+        ...process.env,
+        MAGPIE_CONFIG_DIR: configDir,
+        MAGPIE_CLEAN_LOGIN_DATA: data,
+        MAGPIE_CACHE_DIR: join(rootDir, "magpie-cache"),
+      },
+      pluginScanner: seamScanner,
+    });
+    const iconRes = await fetch(`http://127.0.0.1:${local.port}/provider-icon/fedcba9876543210.svg`);
+    expect(iconRes.status).toBe(200);
+    expect(iconRes.headers.get("content-type")).toBe("image/svg+xml");
+    expect(iconRes.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    );
+
+    const pageHtml = await (await fetch(`http://127.0.0.1:${local.port}/`)).text();
+    const localToken = /name="clean-login-token" content="([0-9a-f]{64})"/.exec(pageHtml)?.[1];
+    const assetsRes = await fetch(`http://127.0.0.1:${local.port}/api/assets`, {
+      headers: { [TOKEN_HEADER]: localToken },
+    });
+    expect(assetsRes.status).toBe(200);
+    expect(await assetsRes.json()).toEqual({ assets: [] });
+
+    local.assetStore.recovered = () => ({ corruptFile: "assets.json.corrupt-1" });
+    const recoveredRes = await fetch(`http://127.0.0.1:${local.port}/api/assets`, {
+      headers: { [TOKEN_HEADER]: localToken },
+    });
+    expect(recoveredRes.status).toBe(200);
+    expect(await recoveredRes.json()).toEqual({
+      assets: [],
+      recovered: { corruptFile: "assets.json.corrupt-1" },
+    });
+  } finally {
+    await local?.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("?wait= status routes abort immediately on client disconnect", async () => {
+  const { startServer, TOKEN_HEADER } = await import("../lib/server.mjs");
+  const rootDir = mkdtempSync(join(tmpdir(), "clean-login-wait-abort-"));
+  const data = join(rootDir, "data");
+  let reads = 0;
+  let local;
+  try {
+    local = await startServer({
+      port: 0,
+      dataDir: data,
+      env: {
+        ...process.env,
+        MAGPIE_CONFIG_DIR: join(rootDir, "magpie-config"),
+        MAGPIE_CLEAN_LOGIN_DATA: data,
+        MAGPIE_CACHE_DIR: join(rootDir, "magpie-cache"),
+      },
+      pluginScanner: seamScanner,
+      nativeSignIn: {
+        status: () => {
+          reads += 1;
+          return { state: "waiting" };
+        },
+      },
+    });
+    const pageHtml = await (await fetch(`http://127.0.0.1:${local.port}/`)).text();
+    const localToken = /name="clean-login-token" content="([0-9a-f]{64})"/.exec(pageHtml)?.[1];
+    const ac = new AbortController();
+    const reqPromise = fetch(`http://127.0.0.1:${local.port}/api/native-signin?wait=60000`, {
+      headers: { [TOKEN_HEADER]: localToken },
+      signal: ac.signal,
+    }).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const readsAtAbort = reads;
+    ac.abort();
+    await reqPromise;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // Polling stopped after abort rather than continuing for 60s.
+    expect(reads).toBeLessThanOrEqual(readsAtAbort + 1);
   } finally {
     await local?.close();
     rmSync(rootDir, { recursive: true, force: true });

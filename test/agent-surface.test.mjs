@@ -452,3 +452,51 @@ test("AGENT_COMMANDS advertises accounts browser subcommands", () => {
     http: "DELETE /api/accounts/:provider/:key/browser",
   });
 });
+
+test("waitForSettled clears pending timeout immediately when AbortSignal aborts", async () => {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let preReads = 0;
+  const preResult = await waitForSettled({
+    read: () => {
+      preReads += 1;
+      return { state: "waiting" };
+    },
+    settled: isSettledNativeSignIn,
+    waitMs: 10_000,
+    signal: preAborted.signal,
+  });
+  expect(preResult).toEqual({ state: "waiting" });
+  expect(preReads).toBe(1);
+
+  const ac = new AbortController();
+  let reads = 0;
+  const startedAt = Date.now();
+  const waitPromise = waitForSettled({
+    read: () => {
+      reads += 1;
+      return { state: "waiting" };
+    },
+    settled: isSettledNativeSignIn,
+    waitMs: 30_000,
+    intervalMs: 10_000,
+    signal: ac.signal,
+  });
+  setTimeout(() => ac.abort(), 30);
+  const res = await waitPromise;
+  const elapsed = Date.now() - startedAt;
+  expect(res).toEqual({ state: "waiting" });
+  expect(reads).toBe(1);
+  expect(elapsed).toBeLessThan(1000);
+});
+
+test("AGENT_COMMANDS advertises native start --proxy, --account and --rotate", () => {
+  const nativeStart = AGENT_COMMANDS.find((entry) => entry.command === "native start");
+  expect(nativeStart).toMatchObject({
+    command: "native start",
+    http: "POST /api/native-signin",
+  });
+  expect(nativeStart.args).toContain("--proxy");
+  expect(nativeStart.args).toContain("--account");
+  expect(nativeStart.args).toContain("--rotate");
+});
