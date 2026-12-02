@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { buttonIds } from "./button-ids.mjs";
 import { ASSET_ACCOUNT_MAX } from "../ui/asset-view.js";
 import { ASSET_ACCOUNT_MAX as SERVICE_ACCOUNT_MAX } from "../lib/asset-registry.mjs";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const html = readFileSync(join(root, "ui", "index.html"), "utf8");
@@ -138,19 +139,21 @@ test("every new asset string exists in all four language tables", () => {
     "assetNoteLabel", "assetNoteHint", "assetSave", "assetSaving", "assetCancel",
     "assetDeleteTitle", "assetDeleteCopy", "assetDeleteConfirm",
     "errorInvalidAssetType", "errorInvalidAssetAccount", "errorInvalidAssetNote",
-    "errorInvalidAssetBody", "errorAssetNotFound", "toastAssetSaved",
+    "errorInvalidAssetBody", "errorDuplicateAsset", "errorAssetNotFound", "toastAssetSaved",
     "toastAssetDeleted", "assetLoadFailed",
   ];
   for (const key of keys) {
-    const count = (app.match(new RegExp(`\\b${key}:`, "g")) || []).length;
-    expect(count).toBeGreaterThanOrEqual(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
   }
   // The four tables carry exactly the same key set.
-  const tables = [...app.matchAll(/^  (?:en|"zh-Hans"|"zh-Hant"|ja): \{([\s\S]*?)^  \},$/gm)]
-    .map((match) => new Set([...match[1].matchAll(/^    ([A-Za-z][A-Za-z0-9]*):/gm)].map((m) => m[1])));
+  const tables = LOCALES.map((lang) => new Set(Object.keys(messages[lang])));
   expect(tables.length).toBe(4);
   for (const table of tables) expect(table).toEqual(tables[0]);
   expect(tables[0].size).toBeGreaterThan(280);
+  expect(app).toContain('duplicate_asset: "errorDuplicateAsset"');
 });
 
 test("applyText injects every static asset label", () => {

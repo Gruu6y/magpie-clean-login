@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { GUIDE, guideSections } from "../ui/guide-content.js";
+import { messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const html = readFileSync(join(root, "ui", "index.html"), "utf8");
@@ -159,13 +160,11 @@ describe("the user guide tab and in-page manual", () => {
     // A number in the intro is a claim about the manual. It went stale once
     // when sections were added, so the count is derived from GUIDE, not typed.
     const spoken = { en: ["eleven", 11], "zh-Hans": ["十一节", 11], "zh-Hant": ["十一節", 11], ja: ["11 項目", 11] };
-    const copies = [...app.matchAll(/guideCopy: "([^"]+)"/g)].map((m) => m[1]);
-    expect(copies.length).toBe(4);
-    LANGS.forEach((lang, index) => {
+    for (const lang of LANGS) {
       const [word, number] = spoken[lang];
       expect(GUIDE[lang].length).toBe(number);
-      expect(copies[index]).toContain(word);
-    });
+      expect(messages[lang].guideCopy).toContain(word);
+    }
   });
 
   test("hosts in the manual are written without schemes to stay safe in a sandboxed page", () => {

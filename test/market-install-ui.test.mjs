@@ -11,6 +11,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8").replaceAll("\r\n", "\n");
@@ -75,8 +76,10 @@ test("every language carries the install wording", () => {
     "installPluginFailed",
     "installPluginTimeout",
   ]) {
-    const hits = app.split(`    ${key}: "`).length - 1;
-    expect(hits, key).toBe(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key], `${lang}.${key}`).toBe("string");
+      expect(messages[lang][key].length, `${lang}.${key}`).toBeGreaterThan(0);
+    }
   }
 });
 

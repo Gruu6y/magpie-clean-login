@@ -10,6 +10,7 @@ import {
   formatExit,
   hostingStateLabel,
   hostingTone,
+  matchAccountAssets,
   normalizeAccountBrowser,
   normalizeHosting,
   sortAccounts,
@@ -577,5 +578,28 @@ describe("account browser helpers", () => {
       noticeText: "Exit changed; close and reopen the browser to apply.",
       tone: "warn",
     });
+  });
+});
+
+describe("matchAccountAssets", () => {
+  const assets = [
+    { id: "a1", type: "google-mail", account: "Alice@Example.com", note: "Main mail" },
+    { id: "a2", type: "cn-phone", account: "13800138000", note: "CN SIM" },
+    { id: "a3", type: "apple-id", account: "bob@icloud.com", note: "" },
+  ];
+
+  test("matches email, name, accountId, uid case-insensitively and normalizes CN phones", () => {
+    expect(matchAccountAssets({ email: "alice@example.com" }, assets).map((a) => a.id)).toEqual(["a1"]);
+    expect(matchAccountAssets({ name: "  BOB@ICLOUD.COM " }, assets).map((a) => a.id)).toEqual(["a3"]);
+    expect(matchAccountAssets({ uid: "138-0013-8000" }, assets).map((a) => a.id)).toEqual(["a2"]);
+    expect(matchAccountAssets({ accountId: "+86 138 0013 8000" }, assets).map((a) => a.id)).toEqual(["a2"]);
+    expect(matchAccountAssets({ email: "alice@example.com", uid: "13800138000" }, assets).map((a) => a.id)).toEqual(["a1", "a2"]);
+  });
+
+  test("returns empty array for missing, blank, or non-matching inputs", () => {
+    expect(matchAccountAssets(null, assets)).toEqual([]);
+    expect(matchAccountAssets({}, assets)).toEqual([]);
+    expect(matchAccountAssets({ email: "alice@example.com" }, null)).toEqual([]);
+    expect(matchAccountAssets({ name: "alice" }, assets)).toEqual([]);
   });
 });
