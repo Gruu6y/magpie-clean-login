@@ -4,6 +4,7 @@
 // records what it was asked to do.
 import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1283,5 +1284,224 @@ test("createSignInFlow.activeAccount reports the active account while non-termin
     expect(flow.activeAccount()).toBeNull();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("cold-start concurrent load() callers wait on single-flight load and retry after transient read failure", async () => {
+  const ctx = await setup();
+  try {
+    await ctx.hosting.enable(PROVIDER, KEY);
+
+    // 1. Single-flight load: second concurrent caller must not see an empty Map
+    // while readFile is still in flight.
+    let releaseRead;
+    let readCalls = 0;
+    const readBlocked = new Promise((resolve) => {
+      releaseRead = resolve;
+    });
+    const concurrentHosting = createRenewHosting({
+      dataDir: ctx.dataDir,
+      env: ctx.env,
+      signIn: ctx.signIn,
+      store: ctx.store,
+      now: () => BASE,
+      readKeys: () => new Set([KEY]),
+      readEntries: () => ({ [KEY]: { type: "oauth" } }),
+      readExpiries: () => ({ [KEY]: BASE + 60 * 60 * 1000 }),
+      readFile: async (path, encoding) => {
+        readCalls += 1;
+        await readBlocked;
+        return readFile(path, encoding);
+      },
+    });
+
+    const p1 = concurrentHosting.snapshot();
+    const p2 = concurrentHosting.viewOf(PROVIDER, KEY);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(readCalls).toBe(1);
+    releaseRead();
+    const [snap, view] = await Promise.all([p1, p2]);
+    expect(snap.accounts).toHaveLength(1);
+    expect(view.enabled).toBe(true);
+
+    // 2. Transient read error clears loadPromise so a subsequent retry succeeds.
+    let failNext = true;
+    const retryHosting = createRenewHosting({
+      dataDir: ctx.dataDir,
+      env: ctx.env,
+      signIn: ctx.signIn,
+      store: ctx.store,
+      now: () => BASE,
+      readFile: async (path, encoding) => {
+        if (failNext) {
+          failNext = false;
+          throw Object.assign(new Error("transient busy"), { code: "EBUSY" });
+        }
+        return readFile(path, encoding);
+      },
+    });
+    await expect(retryHosting.snapshot()).rejects.toMatchObject({ code: "EBUSY" });
+    const retried = await retryHosting.snapshot();
+    expect(retried.accounts).toHaveLength(1);
+    expect(retried.accounts[0].enabled).toBe(true);
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test("tick skips cleanly on transient/malformed plugin-auth.json without mass-pausing hosted accounts", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cl-hosting-auth-transient-"));
+  const dataDir = join(tmp, "data");
+  const configDir = join(tmp, "config");
+  const env = { MAGPIE_CLEAN_LOGIN_DATA: dataDir, MAGPIE_CONFIG_DIR: configDir };
+  const dir = accountDir(env, PROVIDER, KEY);
+  try {
+    await writeAccountMeta(dir, {
+      version: 1,
+      provider: PROVIDER,
+      key: KEY,
+      accountId: "acct-1",
+      uid: "u-1",
+      signedInAt: "2026-11-08T10:00:00.000Z",
+      lastLogin: { at: "2026-11-08T10:00:00.000Z", proxyId: null },
+    });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "identity.json"), JSON.stringify({ fingerprint: { os: "linux" } }));
+    mkdirSync(configDir, { recursive: true });
+    const authPath = join(configDir, "plugin-auth.json");
+    writeFileSync(
+      authPath,
+      JSON.stringify({ [KEY]: { type: "oauth", expires: BASE + 60 * 60 * 1000 } }),
+    );
+
+    // Use real default readKeysResult (no custom readKeys override).
+    const hosting = createRenewHosting({
+      dataDir,
+      env,
+      signIn: fakeSignIn(),
+      store: { async get() { return null; } },
+      now: () => BASE,
+    });
+    await hosting.enable(PROVIDER, KEY);
+
+    // Corrupt / partial JSON -> skip tick cleanly, keep enabled: true.
+    writeFileSync(authPath, "{ partial write");
+    const badJsonTick = await hosting.tick();
+    expect(badJsonTick).toEqual({ ran: false, reason: "auth_invalid" });
+    expect((await hosting.viewOf(PROVIDER, KEY)).enabled).toBe(true);
+    expect((await hosting.viewOf(PROVIDER, KEY)).pausedReason).toBeNull();
+
+    // Array JSON (P1-10) -> also rejected as auth_invalid, never treated as empty set.
+    writeFileSync(authPath, "[]");
+    const arrayJsonTick = await hosting.tick();
+    expect(arrayJsonTick).toEqual({ ran: false, reason: "auth_invalid" });
+    expect((await hosting.viewOf(PROVIDER, KEY)).enabled).toBe(true);
+
+    // Legitimate empty object -> now pauses as signed_out.
+    writeFileSync(authPath, "{}");
+    const signedOutTick = await hosting.tick();
+    expect(signedOutTick).toEqual({ ran: false });
+    const pausedView = await hosting.viewOf(PROVIDER, KEY);
+    expect(pausedView.enabled).toBe(false);
+    expect(pausedView.pausedReason).toBe("signed_out");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("removeAccount during an in-flight renewal prevents record() from resurrecting the deleted policy", async () => {
+  let state = "idle";
+  let resolveSettled;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const settledGate = new Promise((resolve) => {
+    resolveSettled = resolve;
+  });
+
+  const ctx = await setup({
+    signIn: {
+      calls: [],
+      status: () => ({ state }),
+      async startSignIn(input) {
+        this.calls.push(input);
+        state = "waiting-login";
+        markStarted();
+      },
+      whenSettled: () => settledGate,
+      async cancel() {
+        state = "cancelled";
+      },
+    },
+  });
+
+  try {
+    await ctx.hosting.enable(PROVIDER, KEY);
+    await ctx.hosting.runNow(PROVIDER, KEY);
+    await started;
+
+    // Remove the account while the renewal is in flight.
+    const removal = await ctx.hosting.removeAccount(PROVIDER, KEY);
+    expect(removal).toEqual({ removed: true });
+    expect((await ctx.hosting.snapshot()).accounts).toEqual([]);
+
+    // Now let the in-flight renewal settle; record() must NOT resurrect the deleted policy.
+    resolveSettled();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect((await ctx.hosting.snapshot()).accounts).toEqual([]);
+    expect((await ctx.hosting.viewOf(PROVIDER, KEY)).enabled).toBe(false);
+    const disk = JSON.parse(readFileSync(ctx.file, "utf8"));
+    expect(disk.accounts).toEqual([]);
+  } finally {
+    cleanup(ctx);
+  }
+});
+
+test("removeAccount followed by re-enable before stale perform settles does not let stale outcome overwrite new policy", async () => {
+  let state = "idle";
+  let resolveSettled;
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  const settledGate = new Promise((resolve) => {
+    resolveSettled = resolve;
+  });
+
+  const ctx = await setup({
+    signIn: {
+      calls: [],
+      status: () => ({ state }),
+      async startSignIn(input) {
+        this.calls.push(input);
+        state = "waiting-login";
+        markStarted();
+      },
+      whenSettled: () => settledGate,
+      async cancel() {
+        state = "cancelled";
+      },
+    },
+  });
+
+  try {
+    await ctx.hosting.enable(PROVIDER, KEY);
+    await ctx.hosting.runNow(PROVIDER, KEY);
+    await started;
+
+    await ctx.hosting.removeAccount(PROVIDER, KEY);
+    await ctx.hosting.enable(PROVIDER, KEY);
+
+    resolveSettled();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    const view = await ctx.hosting.viewOf(PROVIDER, KEY);
+    expect(view.enabled).toBe(true);
+    expect(view.lastOutcome).toBeNull();
+    expect(view.history).toEqual([]);
+  } finally {
+    cleanup(ctx);
   }
 });

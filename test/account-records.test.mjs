@@ -273,6 +273,27 @@ test("accountExtras normalizes malformed history entries", () => {
   expect(extras.checks[2].summary).toEqual([]);
 });
 
+test("accountExtras preserves all A-F grades and drops out-of-range grades", () => {
+  const checks = ["A", "B", "C", "D", "E", "F", "G", "Z", null].map((grade, index) => ({
+    at: `2026-11-04T10:00:0${index}.000Z`,
+    grade,
+    exposure: 0,
+    summary: [],
+  }));
+  const extras = accountExtras({ checks });
+  expect(extras.checks.map((item) => item.grade)).toEqual([
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    null,
+    null,
+    null,
+  ]);
+});
+
 test("accountExtras caps histories at their limits", () => {
   const extras = accountExtras({
     loginHistory: Array.from({ length: 30 }, (_, i) => ({ at: `l-${i}` })),

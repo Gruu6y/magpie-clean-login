@@ -992,3 +992,32 @@ test("PATCH /api/proxies/:id truly syncs updated port and password into provider
     rmSync(realRoot, { recursive: true, force: true });
   }
 });
+
+test("concurrent proxy store updates persist atomically without ENOENT gaps or leftover temp files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clean-login-proxies-atomic-"));
+  try {
+    const { createProxyStore } = await import("../lib/proxies.mjs");
+    const store = createProxyStore({ dataDir: dir });
+    const created = await store.create({
+      name: "Concurrent node",
+      type: "http",
+      host: "127.0.0.1",
+      port: okProxy.port,
+    });
+    expect(existsSync(store.file)).toBe(true);
+
+    // Concurrent updates serialize cleanly and leave proxies.json continuously valid.
+    await Promise.all(
+      Array.from({ length: 10 }, (_, idx) =>
+        store.update(created.id, { name: `Concurrent node ${idx}` }).then(() => {
+          expect(existsSync(store.file)).toBe(true);
+          const parsed = JSON.parse(readFileSync(store.file, "utf8"));
+          expect(parsed.proxies).toHaveLength(1);
+        }),
+      ),
+    );
+    expect(readdirSync(dir).filter((name) => name.endsWith(".tmp"))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
