@@ -175,10 +175,11 @@ test("the two languages carry the same factual limits", () => {
     expect(markdown).toContain("Linux x64");
     expect(markdown).toContain("arm64");
     expect(markdown).toContain("1.4.2");
-    expect(markdown).toContain("153–176 MB");
-    expect(markdown).toContain("176 MB");
-    expect(markdown).toContain("159 MB");
-    expect(markdown).toContain("153 MB");
+    expect(markdown).toContain("161–184 MB");
+    expect(markdown).toContain("184 MB");
+    expect(markdown).toContain("175 MB");
+    expect(markdown).toContain("168 MB");
+    expect(markdown).toContain("161 MB");
     expect(markdown).toContain("127.0.0.1:3492");
     expect(markdown).toContain("MAGPIE_CLEAN_LOGIN_DATA");
     expect(markdown).toContain("MAGPIE_CLEAN_LOGIN_BROWSER_DIR");

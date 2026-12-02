@@ -1007,3 +1007,239 @@ test("prepare() reports verified GeoIP status on success and stays non-fatal if 
   expect(offStatus.geoipStatus).toBe("unavailable");
   expect(offStatus.geoipError).not.toContain("secret");
 });
+
+// --- existing-install upgrade (PR #154) ------------------------------------
+//
+// camoufox's multiversion layout keeps builds side by side, so the shallow-
+// first executable scan finds the 158 folder before the 159 one. The old
+// defaultInstaller reused that hit whatever its recorded digest said, so an
+// upgrade silently kept the old binary while install.json was rewritten to
+// claim BROWSER_VERSION. These tests run the REAL defaultInstaller with only
+// the camoufox module faked: the fetcher performs an actual filesystem install
+// with real version.json metadata, and no network is touched.
+
+// Mirrors camoufox's own fetcher contract: install() unpacks into
+// browsers/<repo>/<version>-<build>-<sha8> and writes version.json from the
+// selected version's metadata.
+function fakeCamoufoxModule(root) {
+  const installDir = join(root, "camoufox", "camoufox", "Cache");
+  const calls = { installs: 0, replace: [] };
+  class RepoConfig {}
+  class CamoufoxFetcher {
+    constructor(repoConfig, selectedVersion) {
+      this.repoConfig = repoConfig;
+      this.selectedVersion = selectedVersion;
+    }
+    async install(replace) {
+      calls.installs += 1;
+      calls.replace.push(replace);
+      const version = this.selectedVersion;
+      const fullString = version.version.fullString;
+      const folder = join(
+        installDir,
+        "browsers",
+        "clean-login",
+        `${fullString}-${version.sha8}`,
+      );
+      await mkdir(folder, { recursive: true });
+      await writeFile(join(folder, "camoufox.exe"), `runtime-${fullString}`);
+      await writeFile(join(folder, "version.json"), JSON.stringify(version.toMetadata()));
+      return true;
+    }
+  }
+  return { camoufox: { INSTALL_DIR: installDir, CamoufoxFetcher, RepoConfig }, installDir, calls };
+}
+
+// The previous pinned build, exactly as the 158-era installer left it: a
+// versioned folder with its own executable and version.json sha256.
+async function seedOldRuntime(root, { sha256 = "aa".repeat(32) } = {}) {
+  const folder = join(
+    root,
+    "camoufox",
+    "camoufox",
+    "Cache",
+    "browsers",
+    "clean-login",
+    "158.0-beta.22-aaaaaaaa",
+  );
+  await mkdir(folder, { recursive: true });
+  const executablePath = join(folder, "camoufox.exe");
+  await writeFile(executablePath, "runtime-158.0-beta.22");
+  await writeFile(join(folder, "version.json"), JSON.stringify({ sha256 }));
+  return executablePath;
+}
+
+test("defaultInstaller upgrades a stale 158 install to the pinned 159 executable", async () => {
+  const root = await tempRoot();
+  const oldExe = await seedOldRuntime(root);
+  // Precondition: the shallow-first scan still finds the OLD build first, so
+  // this test really exercises the upgrade hazard instead of a lucky layout.
+  expect(await findExecutable(root, "win32")).toBe(oldExe);
+
+  const fake = fakeCamoufoxModule(root);
+  const loadCamoufox = async () => fake.camoufox;
+  const options = { dir: root, env: {}, platform: "win32", arch: "x64", loadCamoufox };
+
+  const result = await defaultInstaller(options);
+  expect(fake.calls.installs).toBe(1);
+  expect(result.version).toBe(BROWSER_VERSION);
+  expect(result.executablePath).not.toBe(oldExe);
+  // The returned executable is the CURRENT pinned runtime, not a relabelled
+  // old binary: it carries the new bytes and records the pinned digest.
+  expect(await readFile(result.executablePath, "utf8")).toBe(`runtime-${BROWSER_VERSION}`);
+  expect(result.checksumVerified).toBe(true);
+  const recorded = JSON.parse(
+    await readFile(join(result.executablePath, "..", "version.json"), "utf8"),
+  );
+  expect(recorded.sha256).toBe(platformAsset("win32", "x64").sha256);
+
+  // Reuse is preserved for the now-matching verified install: no re-install
+  // even though the stale 158 executable is still the shallow-first hit.
+  const reused = await defaultInstaller(options);
+  expect(fake.calls.installs).toBe(1);
+  expect(reused.executablePath).toBe(result.executablePath);
+  expect(reused.checksumVerified).toBe(true);
+  // The stale build is left on disk untouched; only the record moves on.
+  expect(await readFile(oldExe, "utf8")).toBe("runtime-158.0-beta.22");
+});
+
+test("status() never reads a stale pinned install as ready, and prepare() upgrades it", async () => {
+  const root = await tempRoot();
+  const oldExe = await seedOldRuntime(root);
+  const modelDir = join(root, MODEL_DIR_NAME);
+  await mkdir(modelDir, { recursive: true });
+  await writeFile(join(modelDir, "model.bin"), "model");
+  // A record exactly as the 158-era manager wrote it: version 158, verified
+  // against the old pin, model present. Before the fix this read as ready.
+  await writeFile(
+    join(root, "install.json"),
+    `${JSON.stringify({
+      version: "158.0-beta.22",
+      executablePath: oldExe,
+      bytes: 4,
+      installedAt: "2026-01-01T00:00:00.000Z",
+      checksumVerified: true,
+      modelDir,
+      modelBytes: 5,
+      modelVerified: true,
+    })}\n`,
+  );
+
+  const fake = fakeCamoufoxModule(root);
+  const env = {};
+  const manager = createEnvironmentManager({
+    root,
+    env,
+    platform: "win32",
+    arch: "x64",
+    freeBytes: requiredDiskBytes("win32", "x64") + 1,
+    installer: (opts) =>
+      defaultInstaller({ ...opts, loadCamoufox: async () => fake.camoufox }),
+    modelInstaller: fakeModelInstaller,
+  });
+
+  const stale = await manager.status();
+  expect(stale.state).toBe("missing");
+  expect(stale.ready).toBe(false);
+  expect(stale.installed).toBe(false);
+  expect(stale.checksumVerified).toBe(false);
+  // The stale executable is no longer advertised as the environment's own.
+  expect(stale.executablePath).toBeNull();
+  expect(stale.version).toBeNull();
+
+  await manager.prepare();
+  await manager.whenSettled();
+  expect(manager.job().state).toBe("ready");
+  expect(fake.calls.installs).toBe(1);
+
+  const upgraded = await manager.status();
+  expect(upgraded.state).toBe("ready");
+  expect(upgraded.ready).toBe(true);
+  expect(upgraded.version).toBe(BROWSER_VERSION);
+  expect(upgraded.executablePath).not.toBe(oldExe);
+  expect(upgraded.checksumVerified).toBe(true);
+  expect(upgraded.checksumStatus).toBe("verified");
+  expect(env[EXECUTABLE_ENV]).toBe(upgraded.executablePath);
+
+  const record = JSON.parse(await readFile(join(root, "install.json"), "utf8"));
+  expect(record.version).toBe(BROWSER_VERSION);
+  expect(record.executablePath).toBe(upgraded.executablePath);
+  expect(await readFile(record.executablePath, "utf8")).toBe(`runtime-${BROWSER_VERSION}`);
+
+  // A later prepare reuses the matching 159 install instead of reinstalling.
+  await manager.prepare();
+  await manager.whenSettled();
+  expect(fake.calls.installs).toBe(1);
+  expect((await manager.status()).ready).toBe(true);
+});
+
+test("a matching pinned install stays ready and reusable without reinstalling", async () => {
+  const root = await tempRoot();
+  const fake = fakeCamoufoxModule(root);
+  const options = {
+    dir: root,
+    env: {},
+    platform: "win32",
+    arch: "x64",
+    loadCamoufox: async () => fake.camoufox,
+  };
+  const installed = await defaultInstaller(options);
+  expect(fake.calls.installs).toBe(1);
+
+  const manager = createEnvironmentManager({
+    root,
+    env: {},
+    platform: "win32",
+    arch: "x64",
+    installer: (opts) =>
+      defaultInstaller({ ...opts, loadCamoufox: async () => fake.camoufox }),
+    modelInstaller: fakeModelInstaller,
+  });
+  await manager.prepare();
+  await manager.whenSettled();
+  expect(manager.job().state).toBe("ready");
+  expect(fake.calls.installs).toBe(1);
+  const status = await manager.status();
+  expect(status.ready).toBe(true);
+  expect(status.installed).toBe(true);
+  expect(status.executablePath).toBe(installed.executablePath);
+  expect(status.checksumVerified).toBe(true);
+});
+
+test("override installs keep their reuse semantics even with a different recorded digest", async () => {
+  const root = await tempRoot();
+  const oldExe = await seedOldRuntime(root);
+  const fake = fakeCamoufoxModule(root);
+  // No override digest: the operator's URL is the pin, so whatever is already
+  // installed stays reusable and unverified, exactly as before the upgrade
+  // guard existed.
+  const result = await defaultInstaller({
+    dir: root,
+    env: { [BROWSER_URL_ENV]: "https://example.test/browser.zip" },
+    platform: "win32",
+    arch: "x64",
+    loadCamoufox: async () => fake.camoufox,
+  });
+  expect(fake.calls.installs).toBe(0);
+  expect(result.executablePath).toBe(oldExe);
+  expect(result.checksumVerified).toBe(false);
+
+  const manager = createEnvironmentManager({
+    root,
+    env: { [BROWSER_URL_ENV]: "https://example.test/browser.zip" },
+    platform: "win32",
+    arch: "x64",
+    installer: (opts) =>
+      defaultInstaller({ ...opts, loadCamoufox: async () => fake.camoufox }),
+    modelInstaller: fakeModelInstaller,
+  });
+  await manager.prepare();
+  await manager.whenSettled();
+  expect(manager.job().state).toBe("ready");
+  expect(fake.calls.installs).toBe(0);
+  const status = await manager.status();
+  expect(status.ready).toBe(true);
+  expect(status.installed).toBe(true);
+  expect(status.executablePath).toBe(oldExe);
+  expect(status.checksumVerified).toBe(false);
+});

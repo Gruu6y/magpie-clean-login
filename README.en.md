@@ -137,7 +137,7 @@ Four steps take about 5 minutes (mostly waiting for the one-time browser downloa
 
 Open the **Providers** tab and click **Prepare browser** in the top **Login browser setup** card:
 
-- Downloads the platform-matched slim Camoufox (**153–176 MB**, sha256-verified) and the `fpgen` fingerprint model (downloads **~1.56 MB**, unpacks to **~213 MB** on disk), along with pre-provisioned GeoIP MMDB data, into the plugin's own cache directory, leaving your everyday browser untouched.
+- Downloads the platform-matched slim Camoufox (**161–184 MB**, sha256-verified) and the `fpgen` fingerprint model (downloads **~1.56 MB**, unpacks to **~213 MB** on disk), along with pre-provisioned GeoIP MMDB data, into the plugin's own cache directory, leaving your everyday browser untouched.
 - Done when the badge turns **Ready**; you can cancel mid-way or retry on failure.
 
 ### Step 2: add and test proxy exits
@@ -337,7 +337,7 @@ All `/api/*` routes require `x-clean-login-token: <token>`, and **state-changing
 | Symptom | What to do |
 | --- | --- |
 | A provider card has no **Add account** button | The card states why: catalog items must be installed in magpie first (install directly or via `market install`); installed plugins must expose a drivable sign-in flow. |
-| Login browser says *Not installed* / download fails | First setup downloads a platform slim archive (153–176 MB: Windows x64 ~176 MB, macOS x64 ~162 MB, macOS arm64 ~154 MB, Linux x64 ~159 MB, Linux arm64 ~153 MB) and the `fpgen` model (~**1.56 MB** download, ~**213 MB** unpacked), verified by sha256. Ensure ~1 GB free disk space and network connectivity, then retry. |
+| Login browser says *Not installed* / download fails | First setup downloads a platform slim archive (161–184 MB: Windows x64 ~184 MB, macOS x64 ~175 MB, macOS arm64 ~163 MB, Linux x64 ~168 MB, Linux arm64 ~161 MB) and the `fpgen` model (~**1.56 MB** download, ~**213 MB** unpacked), verified by sha256. Ensure ~1 GB free disk space and network connectivity, then retry. |
 | Sign-in fails with `no_url` or `method_input_required` | That sign-in method requires fields first (phone number, site URL, or API key). Fill them in and retry; if it still fails, click **Report a problem** on the card. |
 | SOCKS5 proxy connection or auth fails | v0.3.0 starts a local `127.0.0.1` HTTP-to-SOCKS5 proxy bridge on demand so both unauthenticated and authenticated SOCKS5 proxies carry the isolated Camoufox browser and plugin `authorize()` / `callback()` / hosted-renewal requests end-to-end. If it fails, check SOCKS5 host, port, credentials, and whether local loopback listening is blocked. |
 | Proxy test fails | Tests connect directly through the proxy and never fall back to direct. Check host, port, credentials, and whether that exit can reach the target host. |
