@@ -473,3 +473,31 @@ test("Google AGY and Claude family notices apply across magpie-only, plugin-only
     expect(byId[id].noticeTone, id).toBeNull();
   }
 });
+
+test("mergeProviderSources preserves raw pluginProviderId alongside slugged card id", () => {
+  const oauthMethod = [{ type: "oauth", label: "Sign in", browser: true, category: "browser", runnable: true }];
+  const merged = mergeProviderSources({
+    local: LOCAL,
+    magpie: ["My_Magpie_Provider"],
+    plugins: {
+      available: true,
+      providers: [
+        { id: "My_Plugin_Provider", name: "My Plugin Provider", package: "@x/my-plugin", methods: oauthMethod },
+        { id: "My_Magpie_Provider", package: "@x/my-magpie", methods: oauthMethod },
+      ],
+    },
+  });
+  const byId = Object.fromEntries(merged.providers.map((p) => [p.id, p]));
+
+  expect(byId["my-plugin-provider"]).toBeTruthy();
+  expect(byId["my-plugin-provider"].presence).toBe("plugin-only");
+  expect(byId["my-plugin-provider"].id).toBe("my-plugin-provider");
+  expect(byId["my-plugin-provider"].pluginProviderId).toBe("My_Plugin_Provider");
+  expect(byId["my-plugin-provider"].signInProvider).toBe("My_Plugin_Provider");
+
+  expect(byId["my-magpie-provider"]).toBeTruthy();
+  expect(byId["my-magpie-provider"].presence).toBe("magpie-only");
+  expect(byId["my-magpie-provider"].id).toBe("my-magpie-provider");
+  expect(byId["my-magpie-provider"].pluginProviderId).toBe("My_Magpie_Provider");
+  expect(byId["my-magpie-provider"].signInProvider).toBe("My_Magpie_Provider");
+});
