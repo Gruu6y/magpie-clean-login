@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { followHostTheme, themeFromHostMessage } from "../ui/host-theme.js";
+import { followHostTheme, langFromHostMessage, themeFromHostMessage } from "../ui/host-theme.js";
 
 const root = join(import.meta.dir, "..");
 const read = (file) => readFileSync(join(root, file), "utf8");
@@ -103,7 +103,8 @@ describe("following magpie's theme switch", () => {
     // navigates away, so nothing listened for the host's later pushes and the
     // plugin kept its opening colour until it was reopened.
     expect(app).toContain('import { followHostTheme } from "./host-theme.js";');
-    expect(app).toContain("followHostTheme();");
+    expect(app).toContain("followHostTheme({");
+    expect(app).toContain("onLang:");
     expect(app).toContain('const theme = query.get("theme");');
 
     // magpie also sends its own palette tokens; taking them would make the two
@@ -116,5 +117,26 @@ describe("following magpie's theme switch", () => {
 
     // The launcher frame still carries the opening theme in the URL.
     expect(boot).toContain('target.searchParams.set("theme", theme)');
+  });
+
+  test("langFromHostMessage and followHostTheme onLang switch language dynamically", () => {
+    const parent = fakeWindow();
+    const win = fakeWindow({ parent });
+    const doc = fakeDocument();
+    const seen = [];
+
+    expect(langFromHostMessage({ source: parent, data: hostMessage(true, { lang: "zh-Hant" }) }, parent)).toBe("zh-Hant");
+    expect(langFromHostMessage({ source: "elsewhere", data: hostMessage(true, { lang: "ja" }) }, parent)).toBeNull();
+    expect(langFromHostMessage({ source: parent, data: { magpie: 1, event: "theme", data: { lang: "  " } } }, parent)).toBeNull();
+
+    const stop = followHostTheme({
+      window: win,
+      document: doc,
+      onLang: (lang) => seen.push(lang),
+    });
+    win.deliver({ source: parent, data: { magpie: 1, event: "theme", data: { dark: true, lang: "ja" } } });
+    expect(doc.documentElement.dataset.theme).toBe("dark");
+    expect(seen).toEqual(["ja"]);
+    stop();
   });
 });

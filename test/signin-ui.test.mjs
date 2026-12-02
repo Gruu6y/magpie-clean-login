@@ -5,6 +5,8 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  nativeSignInPayload,
+  orderSignInProxies,
   signInActive,
   signInAwaitingCode,
   signInCodePayload,
@@ -15,6 +17,7 @@ import {
   signInSettled,
 } from "../ui/signin-state.js";
 import { signInDoor, signInMethodFields } from "../ui/provider-state.js";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8");
@@ -45,7 +48,8 @@ test("a built-in provider's add entry goes through magpie's own command line", (
   // provider and a 400.
   expect(app).toContain('signInDoor(context.card) === "native"');
   expect(app).not.toContain("signInDoor(context.provider)");
-  expect(app).toContain('api("api/native-signin", { method: "POST", body: { agent: nativeSignInAgent(context.card) } })');
+  expect(app).toContain('api("api/native-signin", {');
+  expect(app).toContain("nativeSignInPayload(");
   expect(app).toContain("return String(card?.agentId || card?.id || \"\");");
   expect(app).toContain('api("api/native-signin/paste", { method: "POST", body: { text: code } })');
   // The native states are folded onto the vocabulary the dialog already
@@ -53,9 +57,15 @@ test("a built-in provider's add entry goes through magpie's own command line", (
   expect(app).toContain("const NATIVE_STATE_ALIAS = {");
   expect(app).toContain('"paste-required": "waiting-code",');
   expect(app).toContain("function nativeFlow(flow) {");
+  expect(app).toContain("flow.userCode");
+  expect(app).toContain("flow.risk");
+  expect(app).toContain("flow.installing");
+  expect(app).toContain("flow.accountKey");
+  expect(app).toContain("flow.warning");
   // A native failure is a plain string; it is wrapped so serverErrorText shows
   // the reason instead of the generic fallback.
-  expect(app).toContain('error: typeof flow.error === "string" && flow.error ? { serverMessage: flow.error } : "",');
+  expect(app).toContain('typeof flow.error === "string" && flow.error');
+  expect(app).toContain("{ serverMessage: flow.error }");
   expect(app).toContain("statusDetail.textContent = serverErrorText(flow?.error);");
 });
 
@@ -206,7 +216,7 @@ test("signInPayload sends only the filled answers, and omits the key when none",
 
 test("the dialog shows the required opened message and stops polling on close", () => {
   expect(app).toContain("text.signInOpened");
-  expect(app).toContain("已在隔离浏览器窗口打开登录页，请在那个窗口里完成登录");
+  expect(messages["zh-Hans"].signInOpened).toContain("已在隔离浏览器窗口打开登录页，请在那个窗口里完成登录");
   // Closing the dialog cancels a still-running flow and always stops polling.
   expect(app).toContain("function stopSignInPolling()");
   expect(app).toContain("function cleanupSignInDialog()");
@@ -230,7 +240,41 @@ test("a waiting-login navigation warning keeps the state label and shows a local
   expect(rendered).toContain("statusDetail.hidden = !warning");
   expect(app).toContain("const NAVIGATION_WARNING_CODE = \"navigation_failed\";");
   expect(app).toContain("return warning?.code === NAVIGATION_WARNING_CODE ? text[key] : \"\";");
-  expect((app.match(/\bsignInNavigationWarning:/g) || []).length).toBeGreaterThanOrEqual(4);
+  for (const lang of LOCALES) {
+    expect(typeof messages[lang].signInNavigationWarning).toBe("string");
+    expect(messages[lang].signInNavigationWarning.length).toBeGreaterThan(0);
+  }
+});
+
+test("nativeSignInPayload carries agent, public proxy, and optional account rotation", () => {
+  expect(
+    nativeSignInPayload(
+      { id: "antigravity", agentId: "antigravity" },
+      { id: "px1", type: "http", host: "1.2.3.4", port: 8080, username: "u", password: "secret" },
+      "ag#1",
+      true,
+    ),
+  ).toEqual({
+    agent: "antigravity",
+    proxy: { id: "px1", type: "http", host: "1.2.3.4", port: 8080, username: "u" },
+    account: { key: "ag#1", rotate: true },
+  });
+  expect(nativeSignInPayload({ id: "codex" }, null)).toEqual({ agent: "codex", proxy: null });
+});
+
+test("orderSignInProxies ranks English static and residential tags identically to Chinese tags", () => {
+  const list = [
+    { id: "other", name: "US-Normal", status: "ok" },
+    { id: "res", name: "US-Residential-01", status: "ok" },
+    { id: "isp", name: "HK-ISP-02", status: "ok" },
+    { id: "static", name: "JP-Static-01", status: "ok" },
+  ];
+  expect(orderSignInProxies(list, [], "codex").map((p) => p.id)).toEqual([
+    "static",
+    "isp",
+    "res",
+    "other",
+  ]);
 });
 
 test("signInProxy keeps only public fields and never a password", () => {

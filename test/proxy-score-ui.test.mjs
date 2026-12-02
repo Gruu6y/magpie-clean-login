@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isScoreActive, isScoreSettled, scoreTone, scoreView } from "../ui/proxy-score.js";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8");
@@ -95,7 +96,10 @@ test("a measuring navigation warning keeps the measuring text and shows scoreNav
   expect(bar).toContain("scoreJob?.warning");
   expect(bar).toContain('navigationWarningText(scoreJob?.warning, "scoreNavigationFailed")');
   expect(bar).toContain('message = `${message} · ${warning}`');
-  expect(app).toContain("scoreNavigationFailed:");
+  for (const lang of LOCALES) {
+    expect(typeof messages[lang].scoreNavigationFailed).toBe("string");
+    expect(messages[lang].scoreNavigationFailed.length).toBeGreaterThan(0);
+  }
   const cell = /function proxyScoreCell\(proxy\) \{[\s\S]*?\n\}/.exec(app)?.[0] || "";
   expect(cell).toContain("text.scoring");
 });
@@ -140,7 +144,9 @@ test("every new string exists in all four language tables", () => {
     "regionUntested",
   ];
   for (const key of keys) {
-    const count = (app.match(new RegExp(`\\b${key}:`, "g")) || []).length;
-    expect(count).toBeGreaterThanOrEqual(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key], `${lang}.${key}`).toBe("string");
+      expect(messages[lang][key].length, `${lang}.${key}`).toBeGreaterThan(0);
+    }
   }
 });

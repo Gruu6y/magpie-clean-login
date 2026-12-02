@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { listProviders } from "../lib/provider-registry.mjs";
 import { mergeProviderSources } from "../lib/provider-sources.mjs";
 import { localizedText } from "../ui/provider-state.js";
+import { messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const sources = readFileSync(join(root, "lib", "provider-sources.mjs"), "utf8").replaceAll("\r\n", "\n");
@@ -109,9 +110,12 @@ test("a catalog card names the market as its source, not the plugin scan", () =>
   // The installed-plugin label must not fire for a market-only card: the tag
   // already says 未安装, and the two lines contradicted each other on screen.
   expect(app).toContain("if (provider.pluginPackage && provider.sources?.market !== true) {");
-  for (const label of ["magpie market", "magpie 市场", "magpie 市場", "magpie のマーケット"]) {
-    expect(app).toContain(label);
-  }
+  expect(Object.values(messages).map((table) => table.providerSourceMarket)).toEqual([
+    "magpie market",
+    "magpie 市场",
+    "magpie 市場",
+    "magpie のマーケット",
+  ]);
   // The issue report names the same layer, so a filed report matches the card.
   expect(report).toContain('if (sources.market) names.push("magpie 市场");');
 });

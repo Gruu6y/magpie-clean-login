@@ -509,3 +509,38 @@ export function sortAccounts(accounts, sort = "lastLogin") {
     return viewA.name.localeCompare(viewB.name);
   });
 }
+
+function normalizePhoneCandidate(value) {
+  const compact = String(value ?? "").replace(/[\s-]/g, "");
+  const bare = compact.replace(/^\+?86(?=\d{11}$)/, "");
+  return /^1[3-9]\d{9}$/.test(bare) ? bare : "";
+}
+
+// Match an account's known identifiers (email, name, accountId, uid) against
+// registered assets, case-insensitively or by normalized CN mobile number.
+export function matchAccountAssets(account, assets = []) {
+  if (!account || typeof account !== "object" || !Array.isArray(assets) || assets.length === 0) {
+    return [];
+  }
+  const rawCandidates = [account.email, account.name, account.accountId, account.uid]
+    .filter((value) => typeof value === "string" && value.trim())
+    .map((value) => value.trim());
+  if (rawCandidates.length === 0) return [];
+
+  const exactKeys = new Set(rawCandidates.map((value) => value.toLowerCase()));
+  const phoneKeys = new Set(rawCandidates.map(normalizePhoneCandidate).filter(Boolean));
+
+  const matched = [];
+  for (const asset of assets) {
+    if (!asset || typeof asset !== "object") continue;
+    const assetAccount = typeof asset.account === "string" ? asset.account.trim() : "";
+    if (!assetAccount) continue;
+    const isExact = exactKeys.has(assetAccount.toLowerCase());
+    const assetPhone = normalizePhoneCandidate(assetAccount);
+    const isPhoneMatch = Boolean(assetPhone && phoneKeys.has(assetPhone));
+    if (isExact || isPhoneMatch) {
+      matched.push(asset);
+    }
+  }
+  return matched;
+}

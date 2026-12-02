@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buttonIds } from "./button-ids.mjs";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const html = readFileSync(join(root, "ui", "index.html"), "utf8");
@@ -207,13 +208,14 @@ test("every new string exists in all four language tables", () => {
     "browserErrorLaunchTimeout", "browserErrorInvalidUrl",
   ];
   for (const key of keys) {
-    const count = (app.match(new RegExp(`\\b${key}:`, "g")) || []).length;
-    expect(count).toBeGreaterThanOrEqual(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
   }
   // The four tables carry exactly the same key set: no language is missing a
   // new string and no stray key was added to only one table.
-  const tables = [...app.matchAll(/^  (?:en|"zh-Hans"|"zh-Hant"|ja): \{([\s\S]*?)^  \},$/gm)]
-    .map((match) => new Set([...match[1].matchAll(/^    ([A-Za-z][A-Za-z0-9]*):/gm)].map((m) => m[1])));
+  const tables = LOCALES.map((lang) => new Set(Object.keys(messages[lang])));
   expect(tables.length).toBe(4);
   for (const table of tables) expect(table).toEqual(tables[0]);
   expect(tables[0].size).toBeGreaterThan(280);
@@ -229,10 +231,35 @@ test("a paused hosted renewal raises a page-wide banner", () => {
   expect(app).toContain("renderHostingAlert();");
   expect(app).toContain("text.hostingAlertText.replace(");
   for (const key of ["hostingAlertText", "hostingAlertOpen", "hostingAlertDismiss"]) {
-    expect((app.match(new RegExp(key + ":", "g")) || []).length).toBe(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
   }
   expect(css).toContain(".hosting-alert");
   expect(css).toContain(".hosting-alert-text");
+});
+
+test("import copy says from magpie in all 4 locales and runImport surfaces result.failed", () => {
+  expect(html).toContain("Import accounts from magpie");
+  expect(html).not.toContain("Import accounts from Clean Login");
+  for (const lang of LOCALES) {
+    expect(messages[lang].accountsImportTitle).toContain("magpie");
+    expect(messages[lang].accountsImportCopy).toContain("magpie");
+  }
+  expect(messages.ja.accountHostingNextOff).not.toContain("託管");
+  expect(messages.ja.hostingAlertText).not.toContain("託管");
+  expect(app).toContain("result?.failed");
+  expect(app).toContain("accountsImportPartial");
+  expect(app).toContain("matchAccountAssets(view, assets)");
+  expect(app).toContain('"x-clean-login-client": "1"');
+  expect(app).toContain("hash: location.hash");
+  expect(app).toContain("referrer: document.referrer");
+  expect(app).toContain("userAgent: navigator.userAgent");
+  expect(app).toContain("window.magpie?.onVisibility");
+  expect(app).toContain("stopHostTheme()");
+  expect(css).not.toContain("var(--sans)");
+  expect(css).toContain("var(--font)");
 });
 
 test("the detail save updates the shared identity list before redrawing the picker", () => {

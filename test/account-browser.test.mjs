@@ -1329,15 +1329,15 @@ test("close() during starting cancels the in-flight launch, closes late handle, 
   expect(earlyCtrl.isBusy("claude", "claude#race")).toBe(false);
 });
 
-test("ui/app.js maps impit_* error codes across account browser, environment, and sign-in in all 4 locales", () => {
+test("ui/app.js maps impit_* error codes across account browser, environment, and sign-in in all 4 locales", async () => {
   const app = readFileSync(join(import.meta.dir, "..", "ui", "app.js"), "utf8");
+  const { messages } = await import("../ui/i18n/index.js");
   const extractObject = (marker) => {
     const match = new RegExp(`${marker}\\s*=\\s*(\\{[\\s\\S]*?\\n\\};)`).exec(app);
     if (!match) throw new Error(`${marker} not found in ui/app.js`);
     return new Function(`return ${match[1].replace(/;$/, "")}`)();
   };
 
-  const messages = extractObject("const messages");
   const accountKeys = extractObject("const accountBrowserErrorKeys");
   const envKeys = extractObject("const environmentErrorKeys");
   const impitCodes = [

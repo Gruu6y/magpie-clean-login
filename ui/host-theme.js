@@ -40,9 +40,26 @@ export function themeFromHostMessage(event, parent) {
   return dark ? "dark" : "light";
 }
 
+export function langFromHostMessage(event, parent) {
+  if (!event || typeof event !== "object") return null;
+  if (!parent || event.source !== parent) return null;
+  const message = event.data;
+  if (!message || typeof message !== "object") return null;
+  if (message[HOST_MESSAGE_FLAG] !== 1) return null;
+  if (message.event !== HOST_THEME_EVENT) return null;
+  const lang = message.data && typeof message.data === "object" ? message.data.lang : undefined;
+  if (typeof lang !== "string") return null;
+  const trimmed = lang.trim();
+  return trimmed || null;
+}
+
 // Applies the host's theme to the document for as long as the page lives.
 // Returns an unsubscribe function; the page never needs it, a test does.
-export function followHostTheme({ window: win = globalThis.window, document: doc = globalThis.document } = {}) {
+export function followHostTheme({
+  window: win = globalThis.window,
+  document: doc = globalThis.document,
+  onLang,
+} = {}) {
   if (!win || typeof win.addEventListener !== "function") return () => {};
   const root = doc && doc.documentElement;
   if (!root || !root.dataset) return () => {};
@@ -50,6 +67,10 @@ export function followHostTheme({ window: win = globalThis.window, document: doc
   function onMessage(event) {
     const theme = themeFromHostMessage(event, win.parent);
     if (theme) root.dataset.theme = theme;
+    if (typeof onLang === "function") {
+      const lang = langFromHostMessage(event, win.parent);
+      if (lang) onLang(lang);
+    }
   }
 
   win.addEventListener("message", onMessage);

@@ -193,13 +193,13 @@ test("the two languages carry the same factual limits", () => {
 // "Renew fingerprint" is the one that is easy to lose, because the whole point
 // of the page is that identities are KEPT -- so the escape hatch has to be
 // spelled out, in both languages, under the label the UI actually uses.
-test("both READMEs still document renewing a fingerprint", () => {
+test("both READMEs still document renewing a fingerprint", async () => {
   expect(zh).toContain("更换指纹");
   expect(en).toContain("Renew fingerprint");
-  const app = read("ui/app.js");
+  const { messages } = await import("../ui/i18n/index.js");
   // The labels above must be the shipped ones, not invented prose.
-  expect(app).toContain('accountRotate: "Renew fingerprint"');
-  expect(app).toContain('accountRotate: "更换指纹"');
+  expect(messages.en.accountRotate).toBe("Renew fingerprint");
+  expect(messages["zh-Hans"].accountRotate).toBe("更换指纹");
   // And the distinction that makes the feature understandable: an ordinary
   // sign-in again keeps the old fingerprint.
   expect(zh).toContain("沿用旧指纹");

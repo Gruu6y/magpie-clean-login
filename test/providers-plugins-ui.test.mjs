@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { listProviders } from "../lib/provider-registry.mjs";
 import { mergeProviderSources } from "../lib/provider-sources.mjs";
 import { providerCanSignIn } from "../ui/provider-state.js";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8");
@@ -17,16 +18,20 @@ test("provider cards render the derived methods and the list source", () => {
   expect(app).toContain("provider.authMethods");
   expect(app).toContain("methodCategory(method)");
   expect(app).toContain("methodTagText(category)");
-  expect(app).toContain("providerMethodUnknownTag");
-  expect(app).toContain("providerMethodPendingTag");
-  expect(app).toContain("providerMethodFormTag");
-  expect(app).toContain("providerMethodSecretTag");
-  expect(app).toContain("providerMethodNote");
-  expect(app).toContain("providerMethodBrowserTag");
-  expect(app).toContain("providerMethodDeviceTag");
-  // The device-code marker is defined in all four languages (en / zh-Hans /
-  // zh-Hant / ja), so a device flow never falls back to "way to confirm".
-  expect((app.match(/providerMethodDeviceTag:/g) || []).length).toBe(4);
+  for (const key of [
+    "providerMethodUnknownTag",
+    "providerMethodPendingTag",
+    "providerMethodFormTag",
+    "providerMethodSecretTag",
+    "providerMethodNote",
+    "providerMethodBrowserTag",
+    "providerMethodDeviceTag",
+  ]) {
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
+  }
   expect(app).toContain("provider.pluginPackage");
   expect(app).toContain("text.providerMethodsHeading");
   expect(app).toContain("text.providerSourceLineHeading");
@@ -59,8 +64,12 @@ test("the page follows a scan that is still running instead of asking for a relo
   // Giving up leaves an honest note instead of a forever "scanning" banner,
   // and a scan that failed is named as a failure, in all four languages.
   expect(app).toContain("providerPluginsScanTimedOut");
-  expect((app.match(/providerPluginsFailed:/g) || []).length).toBe(4);
-  expect((app.match(/providerPluginsScanTimedOut:/g) || []).length).toBe(4);
+  for (const lang of LOCALES) {
+    expect(typeof messages[lang].providerPluginsFailed).toBe("string");
+    expect(messages[lang].providerPluginsFailed.length).toBeGreaterThan(0);
+    expect(typeof messages[lang].providerPluginsScanTimedOut).toBe("string");
+    expect(messages[lang].providerPluginsScanTimedOut.length).toBeGreaterThan(0);
+  }
 });
 
 test("a merged card with a browser method can sign in, a key-only card cannot", () => {

@@ -205,6 +205,16 @@ export function signInPayload(
   return payload;
 }
 
+export function nativeSignInPayload(card, proxy, account = null, rotate = false) {
+  const agent = typeof card === "string" ? card : String(card?.agentId || card?.id || "");
+  const claim = signInAccount(account, rotate);
+  return {
+    agent,
+    proxy: signInProxy(proxy),
+    ...(claim ? { account: claim } : {}),
+  };
+}
+
 // The body of `POST /api/signin/code`: the one-time code the plugin sent.
 export function signInCodePayload(code) {
   return { code: typeof code === "string" ? code.trim() : "" };

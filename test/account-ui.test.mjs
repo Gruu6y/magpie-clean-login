@@ -16,6 +16,7 @@ import {
   signInAccount,
 } from "../ui/account-state.js";
 import { signInPayload } from "../ui/signin-state.js";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8");
@@ -142,8 +143,10 @@ test("a signed-in account can ask for a new machine, and the dialog says which i
     "signInDoneRotated",
     "signInDoneKeptPin",
   ]) {
-    const count = (app.match(new RegExp(`\\b${key}:`, "g")) || []).length;
-    expect(count).toBeGreaterThanOrEqual(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
   }
 });
 
@@ -233,8 +236,10 @@ test("kept identities are managed on the accounts page, not a providers card", (
     "checkErrorInternal",
     "toastNoteSaved",
   ]) {
-    const count = (app.match(new RegExp(`\\b${key}:`, "g")) || []).length;
-    expect(count).toBeGreaterThanOrEqual(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
   }
 });
 
