@@ -11,6 +11,7 @@ import {
   IdentityCheckError,
   checkProfileDir,
   createIdentityCheck,
+  parseWhoVerdict,
 } from "../lib/identity-check.mjs";
 
 const tempDirs = [];
@@ -164,20 +165,47 @@ test("a direct check reports proxyId null", async () => {
   expect(checks[0].proxyName).toBe("");
 });
 
-test("a failed launch writes no history and reports a mapped code", async () => {
+test("a failed launch writes no history and preserves runtime_missing with 503", async () => {
   const { controller, checks } = await harness({
     launchBrowser: async () => {
       const error = new Error("no browser");
       error.code = "runtime_missing";
+      error.status = 502;
       throw error;
     },
   });
   await expect(
     controller.start({ provider: "workbuddy", key: "workbuddy", proxy: null }),
-  ).rejects.toMatchObject({ code: "browser_missing", status: 503 });
+  ).rejects.toMatchObject({ code: "runtime_missing", status: 503 });
   expect(controller.status().job.state).toBe("error");
-  expect(controller.status().job.errorCode).toBe("browser_missing");
+  expect(controller.status().job.errorCode).toBe("runtime_missing");
+  expect(controller.status().browserOpen).toBe(false);
   expect(checks).toHaveLength(0);
+});
+
+test("impit_* launch errors preserve their code and HTTP 503 status", async () => {
+  for (const code of [
+    "impit_registry_unreachable",
+    "impit_download_failed",
+    "impit_integrity_mismatch",
+  ]) {
+    const { controller, checks } = await harness({
+      launchBrowser: async () => {
+        const error = new Error(`impit failed: ${code}`);
+        error.code = code;
+        // Even if the launcher attached 502 or omitted status, impit_* stays 503.
+        error.status = 502;
+        throw error;
+      },
+    });
+    await expect(
+      controller.start({ provider: "workbuddy", key: "workbuddy", proxy: null }),
+    ).rejects.toMatchObject({ code, status: 503 });
+    expect(controller.status().job.state).toBe("error");
+    expect(controller.status().job.errorCode).toBe(code);
+    expect(controller.status().browserOpen).toBe(false);
+    expect(checks).toHaveLength(0);
+  }
 });
 
 test("a missing executable maps to executable_missing", async () => {
@@ -372,4 +400,151 @@ test("close marks a pending run cancelled and closes the window", async () => {
   pending.resolve({ text: VERDICT_TEXT });
   await controller.whenSettled();
   expect(checks).toHaveLength(0);
+});
+
+test("a completed check always closes its headless browser and clears browserOpen", async () => {
+  // Reproduces P0-4: previously measure() never closed handle on success,
+  // leaving status().browserOpen === true and causing renew-hosting to fail
+  // permanently with 409 check_busy.
+  const { controller, closed, pending } = await harness();
+  await controller.start({ provider: "workbuddy", key: "workbuddy" });
+  expect(controller.status().browserOpen).toBe(true);
+
+  pending.resolve({ text: VERDICT_TEXT });
+  await controller.whenSettled();
+
+  expect(controller.status().job.state).toBe("done");
+  expect(closed.count).toBe(1);
+  expect(controller.status().browserOpen).toBe(false);
+});
+
+test("error, timeout, and unreadable verdict all close the headless browser and clear browserOpen", async () => {
+  // 1. Timeout
+  const timedOut = await harness({ timeoutMs: 5 });
+  await timedOut.controller.start({ provider: "workbuddy", key: "workbuddy" });
+  await timedOut.controller.whenSettled();
+  expect(timedOut.controller.status().job.errorCode).toBe("page_timeout");
+  expect(timedOut.closed.count).toBe(1);
+  expect(timedOut.controller.status().browserOpen).toBe(false);
+
+  // 2. Launcher rejection
+  const rejected = await harness();
+  await rejected.controller.start({ provider: "workbuddy", key: "workbuddy" });
+  rejected.pending.reject(Object.assign(new Error("host crashed"), { code: "page_timeout" }));
+  await rejected.controller.whenSettled();
+  expect(rejected.controller.status().job.errorCode).toBe("page_timeout");
+  expect(rejected.closed.count).toBe(1);
+  expect(rejected.controller.status().browserOpen).toBe(false);
+
+  // 3. Unreadable verdict
+  const unreadable = await harness();
+  await unreadable.controller.start({ provider: "workbuddy", key: "workbuddy" });
+  unreadable.pending.resolve({ text: "still drawing" });
+  await unreadable.controller.whenSettled();
+  expect(unreadable.controller.status().job.errorCode).toBe("verdict_missing");
+  expect(unreadable.closed.count).toBe(1);
+  expect(unreadable.controller.status().browserOpen).toBe(false);
+});
+
+test("late cleanup from an older run never closes or clears a newer run's browser", async () => {
+  const firstPending = deferred();
+  const secondPending = deferred();
+  let firstCloses = 0;
+  let secondCloses = 0;
+  const handles = [
+    {
+      pid: 101,
+      result: firstPending.promise,
+      close: async () => {
+        firstCloses += 1;
+      },
+    },
+    {
+      pid: 202,
+      result: secondPending.promise,
+      close: async () => {
+        secondCloses += 1;
+      },
+    },
+  ];
+  const { controller } = await harness({
+    launchBrowser: async () => handles.shift(),
+  });
+
+  await controller.start({ provider: "workbuddy", key: "workbuddy" });
+  await controller.cancel();
+  expect(firstCloses).toBe(1);
+
+  await controller.start({ provider: "workbuddy", key: "workbuddy" });
+  expect(controller.status().browserOpen).toBe(true);
+
+  // Resolve the superseded first run; its finally block must not touch run 2.
+  firstPending.resolve({ text: VERDICT_TEXT });
+  await Bun.sleep(10);
+  expect(firstCloses).toBe(1);
+  expect(secondCloses).toBe(0);
+  expect(controller.status().browserOpen).toBe(true);
+  expect(controller.status().job.state).toBe("checking");
+
+  secondPending.resolve({ text: VERDICT_TEXT });
+  await controller.whenSettled();
+  expect(secondCloses).toBe(1);
+  expect(controller.status().browserOpen).toBe(false);
+  expect(controller.status().job.state).toBe("done");
+});
+
+test("grades E and F parse cleanly without timing out", async () => {
+  for (const grade of ["A", "B", "C", "D", "E", "F"]) {
+    const text = [
+      "网站眼中的你",
+      "你多半是中国人",
+      "浏览器指纹 ID",
+      "deadbeef·cafebabe",
+      "5 处可能暴露你",
+      `评分 ${grade}`,
+    ].join("\n");
+    const parsed = parseWhoVerdict(text);
+    expect(parsed).not.toBeNull();
+    expect(parsed.grade).toBe(grade);
+    expect(parsed.exposure).toBe(5);
+  }
+  expect(parseWhoVerdict("网站眼中的你\n评分 G")).toBeNull();
+
+  for (const grade of ["E", "F"]) {
+    const { controller, checks, closed, pending } = await harness({ timeoutMs: 200 });
+    await controller.start({ provider: "workbuddy", key: "workbuddy" });
+    pending.resolve({
+      text: [
+        "网站眼中的你",
+        "你多半是美国人",
+        "浏览器指纹 ID",
+        "11223344·55667788",
+        "6 处可能暴露你",
+        `评分 ${grade}`,
+      ].join("\n"),
+    });
+    await controller.whenSettled();
+    expect(controller.status().job.state).toBe("done");
+    expect(controller.status().job.grade).toBe(grade);
+    expect(controller.status().browserOpen).toBe(false);
+    expect(closed.count).toBe(1);
+    expect(checks).toHaveLength(1);
+    expect(checks[0].grade).toBe(grade);
+  }
+});
+
+test("env is forwarded into launchBrowser", async () => {
+  const customEnv = {
+    CLEAN_LOGIN_IMPIT_REGISTRY: "https://mirror.example.test",
+    CLEAN_LOGIN_TEST_FLAG: "isolated",
+  };
+  const { controller, env, launches, pending } = await harness({ env: customEnv });
+  await controller.start({ provider: "workbuddy", key: "workbuddy" });
+  expect(launches).toHaveLength(1);
+  expect(launches[0].env).toBe(env);
+  expect(launches[0].env.MAGPIE_CLEAN_LOGIN_DATA).toBe(env.MAGPIE_CLEAN_LOGIN_DATA);
+  expect(launches[0].env.CLEAN_LOGIN_IMPIT_REGISTRY).toBe("https://mirror.example.test");
+  expect(launches[0].env.CLEAN_LOGIN_TEST_FLAG).toBe("isolated");
+  pending.resolve({ text: VERDICT_TEXT });
+  await controller.whenSettled();
 });
