@@ -6,29 +6,48 @@
 // The four asset types the API accepts, in the order the picker shows them.
 export const ASSET_TYPES = ["google-mail", "microsoft-mail", "cn-phone", "apple-id"];
 
-// The three types whose account must be an email address. `cn-phone` is the
-// only one that is not.
-const EMAIL_TYPES = new Set(["google-mail", "microsoft-mail", "apple-id"]);
-
 // Deliberately permissive: the service is the authority, this only catches the
 // obvious typos before a round trip. It requires a local part, an "@" and a
 // dotted domain, with no whitespace.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 // A mainland mobile number: 11 digits, first digit 1, second digit 3-9.
 const PHONE_PATTERN = /^1[3-9]\d{9}$/;
+// International E.164 phone number: leading +, country code 1-9, 7-15 digits total.
+const E164_PHONE_PATTERN = /^\+[1-9]\d{6,14}$/;
+const PHONE_SEPARATORS = /[\s\-()\u3000\uFF08\uFF09\uFF0D\u2010-\u2015\u2212]/g;
 
 export const ASSET_NOTE_MAX = 200;
 // The account cap mirrors the service's own limit so the page rejects an
 // overlong account before the round trip instead of surfacing invalid_account.
 export const ASSET_ACCOUNT_MAX = 254;
 
-// The account stored for a phone number is its bare 11 digits: the service
-// normalizes the same way, so the page must too or an edit would submit a
-// number the service still accepts but would rewrite.
+function stripPhoneSeparators(value) {
+  return value.replace(/\uFF0B/g, "+").replace(PHONE_SEPARATORS, "");
+}
+
+function normalizeCnPhone(value) {
+  const stripped = stripPhoneSeparators(value);
+  return stripped.replace(/^(?:\+?86|0086)(?=1[3-9]\d{9}$)/, "");
+}
+
+// The account stored for a phone number is its bare 11 digits (or E.164 for
+// international Apple IDs): the service normalizes the same way, so the page
+// must too or an edit would submit a number the service still accepts but
+// would rewrite.
 export function normalizeAssetAccount(type, account) {
   const value = typeof account === "string" ? account : "";
-  if (type === "cn-phone") return value.replace(/[\s-]/g, "");
-  return value.trim();
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (type === "cn-phone") return normalizeCnPhone(trimmed);
+  if (type === "apple-id") {
+    if (EMAIL_PATTERN.test(trimmed)) return trimmed;
+    const cnDigits = normalizeCnPhone(trimmed);
+    if (PHONE_PATTERN.test(cnDigits)) return cnDigits;
+    const e164 = stripPhoneSeparators(trimmed);
+    if (E164_PHONE_PATTERN.test(e164)) return e164;
+    return trimmed;
+  }
+  return trimmed;
 }
 
 // Returns null when the form is valid, otherwise the first error code. The
@@ -43,6 +62,14 @@ export function validateAssetForm({ type, account, note } = {}) {
   if (normalizedAccount.length > ASSET_ACCOUNT_MAX) return "invalid_account";
   if (normalizedType === "cn-phone") {
     if (!PHONE_PATTERN.test(normalizedAccount)) return "invalid_account";
+  } else if (normalizedType === "apple-id") {
+    if (
+      !EMAIL_PATTERN.test(normalizedAccount) &&
+      !PHONE_PATTERN.test(normalizedAccount) &&
+      !E164_PHONE_PATTERN.test(normalizedAccount)
+    ) {
+      return "invalid_account";
+    }
   } else if (!EMAIL_PATTERN.test(normalizedAccount)) {
     return "invalid_account";
   }

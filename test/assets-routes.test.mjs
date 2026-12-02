@@ -324,3 +324,70 @@ test("loading drops invalid stored entries instead of failing", async () => {
     },
   ]);
 });
+
+test("POST and PATCH normalize +86 cn-phone and phone apple-id, and enforce case-insensitive dedup (409)", async () => {
+  // +86/dash cn-phone normalizes to bare 11 digits and collides with existing 13800138000.
+  const dupPhone = await api("POST", "/api/assets", {
+    type: "cn-phone",
+    account: "+86 138-0013-8000",
+  });
+  expect(dupPhone.status).toBe(409);
+  expect((await dupPhone.json()).error).toBe("duplicate_asset");
+
+  // A new +86/0086 cn-phone succeeds and stores bare 11 digits.
+  const newPhone = await api("POST", "/api/assets", {
+    type: "cn-phone",
+    account: "0086 (137) 0013\u30008002",
+  });
+  expect(newPhone.status).toBe(201);
+  expect((await newPhone.json()).asset.account).toBe("13700138002");
+
+  // apple-id accepts both CN mobile and international E.164 phone numbers.
+  const appleCn = await api("POST", "/api/assets", {
+    type: "apple-id",
+    account: "+86 136-0013-8003",
+  });
+  expect(appleCn.status).toBe(201);
+  const appleCnAsset = (await appleCn.json()).asset;
+  expect(appleCnAsset.account).toBe("13600138003");
+
+  const appleIntl = await api("POST", "/api/assets", {
+    type: "apple-id",
+    account: "+1 (415) 555-2671",
+  });
+  expect(appleIntl.status).toBe(201);
+  expect((await appleIntl.json()).asset.account).toBe("+14155552671");
+
+  // Case-insensitive email deduplication on POST (same type -> 409, different type -> 201).
+  const dupWork = await api("POST", "/api/assets", {
+    type: "microsoft-mail",
+    account: "WORK@EXAMPLE.COM",
+  });
+  expect(dupWork.status).toBe(409);
+  expect((await dupWork.json()).error).toBe("duplicate_asset");
+
+  const crossType = await api("POST", "/api/assets", {
+    type: "google-mail",
+    account: "Work@Example.com",
+  });
+  expect(crossType.status).toBe(201);
+  const crossAsset = (await crossType.json()).asset;
+  // Original trimmed casing is preserved.
+  expect(crossAsset.account).toBe("Work@Example.com");
+
+  // PATCH colliding with another record returns 409 duplicate_asset.
+  const patchDup = await api("PATCH", `/api/assets/${crossAsset.id}`, {
+    type: "microsoft-mail",
+    account: "WORK@EXAMPLE.COM",
+  });
+  expect(patchDup.status).toBe(409);
+  expect((await patchDup.json()).error).toBe("duplicate_asset");
+
+  // PATCH updating own casing / note succeeds (self excluded from dedup).
+  const patchSelf = await api("PATCH", `/api/assets/${crossAsset.id}`, {
+    account: "work@example.com",
+    note: "self ok",
+  });
+  expect(patchSelf.status).toBe(200);
+  expect((await patchSelf.json()).asset.account).toBe("work@example.com");
+});
