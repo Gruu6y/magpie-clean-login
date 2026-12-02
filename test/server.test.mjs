@@ -1139,3 +1139,134 @@ test("GET and POST /api/market/install validate and dispatch", async () => {
   const unknownBody = await postUnknown.json();
   expect(unknownBody.error).toBe("not_in_market");
 });
+
+test("close() tears down signIn, nativeSignIn, environment and all other controllers with error isolation", async () => {
+  const { startServer } = await import("../lib/server.mjs");
+  const rootDir = mkdtempSync(join(tmpdir(), "clean-login-close-"));
+  const data = join(rootDir, "data");
+  const env = {
+    ...process.env,
+    MAGPIE_CONFIG_DIR: join(rootDir, "magpie-config"),
+    MAGPIE_CLEAN_LOGIN_DATA: data,
+    MAGPIE_CACHE_DIR: join(rootDir, "magpie-cache"),
+  };
+  const calls = [];
+  let local;
+  try {
+    // 1. Every controller is torn down even when multiple cleanups throw/reject.
+    local = await startServer({
+      port: 0,
+      dataDir: data,
+      env,
+      pluginScanner: seamScanner,
+      proxyScore: {
+        status: () => ({ job: { state: "idle" }, browserOpen: false }),
+        close: async () => {
+          calls.push("proxyScore.close");
+          throw new Error("score close boom");
+        },
+      },
+      identityCheck: {
+        status: () => ({ job: { provider: "", key: "", state: "idle" }, browserOpen: false }),
+        close: async () => {
+          calls.push("identityCheck.close");
+        },
+      },
+      accountBrowser: {
+        listOpen: () => [],
+        isOpen: () => false,
+        closeAll: async () => {
+          calls.push("accountBrowser.closeAll");
+          throw new Error("accountBrowser boom");
+        },
+      },
+      renewHosting: {
+        start: () => {},
+        stop: () => {
+          calls.push("renewHosting.stop");
+        },
+        cancel: async () => {
+          calls.push("renewHosting.cancel");
+        },
+        snapshot: async () => ({ accounts: [] }),
+        viewOf: async () => ({}),
+      },
+      signIn: {
+        status: () => ({ state: "idle" }),
+        cancel: async () => {
+          calls.push("signIn.cancel");
+          throw new Error("signIn cancel boom");
+        },
+      },
+      nativeSignIn: {
+        status: () => ({ state: "idle" }),
+        cancel: () => {
+          calls.push("nativeSignIn.cancel");
+          throw new Error("nativeSignIn cancel boom");
+        },
+      },
+      environment: {
+        status: async () => ({ state: "missing", ready: false, installed: false, modelInstalled: false }),
+        job: () => null,
+        cancel: () => {
+          calls.push("environment.cancel");
+        },
+      },
+    });
+    await local.close();
+    // Calling close() a second time is idempotent.
+    await local.close();
+    local = null;
+
+    expect(calls).toEqual([
+      "proxyScore.close",
+      "identityCheck.close",
+      "accountBrowser.closeAll",
+      "renewHosting.stop",
+      "renewHosting.cancel",
+      "signIn.cancel",
+      "nativeSignIn.cancel",
+      "environment.cancel",
+    ]);
+
+    // 2. When signIn/nativeSignIn expose close(), prefer close() and do NOT double-call cancel().
+    const preferCalls = [];
+    local = await startServer({
+      port: 0,
+      dataDir: data,
+      env,
+      pluginScanner: seamScanner,
+      signIn: {
+        status: () => ({ state: "idle" }),
+        close: async () => {
+          preferCalls.push("signIn.close");
+        },
+        cancel: async () => {
+          preferCalls.push("signIn.cancel");
+        },
+      },
+      nativeSignIn: {
+        status: () => ({ state: "idle" }),
+        close: () => {
+          preferCalls.push("nativeSignIn.close");
+        },
+        cancel: () => {
+          preferCalls.push("nativeSignIn.cancel");
+        },
+      },
+      environment: {
+        status: async () => ({ state: "missing", ready: false, installed: false, modelInstalled: false }),
+        job: () => null,
+        cancel: () => {
+          preferCalls.push("environment.cancel");
+        },
+      },
+    });
+    await local.close();
+    local = null;
+    expect(preferCalls).toEqual(["signIn.close", "nativeSignIn.close", "environment.cancel"]);
+  } finally {
+    await local?.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});

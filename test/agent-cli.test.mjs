@@ -6,10 +6,15 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startServer, TOKEN_HEADER as SERVER_TOKEN_HEADER } from "../lib/server.mjs";
+import {
+  SERVICE_FILE_NAME as SERVER_SERVICE_FILE_NAME,
+  startServer,
+  TOKEN_HEADER as SERVER_TOKEN_HEADER,
+} from "../lib/server.mjs";
 import {
   CliError,
   DEFAULT_PORT,
+  SERVICE_FILE_NAME,
   TOKEN_HEADER,
   TOKEN_META_NAME,
   isLoopbackHost,
@@ -28,8 +33,9 @@ const PAGE = `<!doctype html><html><head><meta name="${TOKEN_META_NAME}" content
 
 // ---------- pure helpers ----------
 
-test("the CLI uses the same token header as the service", () => {
+test("the CLI uses the same token header and service file name as the service", () => {
   expect(TOKEN_HEADER).toBe(SERVER_TOKEN_HEADER);
+  expect(SERVICE_FILE_NAME).toBe(SERVER_SERVICE_FILE_NAME);
   expect(DEFAULT_PORT).toBe(3492);
 });
 
@@ -90,13 +96,74 @@ test("parseArgs handles values, flags, repeats and --", () => {
   });
 });
 
-test("resolveBase reads flags, then the environment, then the default port", () => {
-  expect(resolveBase({}, {})).toBe("http://127.0.0.1:3492");
-  expect(resolveBase({ port: "4321" }, {})).toBe("http://127.0.0.1:4321");
-  expect(resolveBase({}, { CLEAN_LOGIN_PORT: "4322" })).toBe("http://127.0.0.1:4322");
-  expect(resolveBase({ url: "http://127.0.0.1:5000/" }, {})).toBe("http://127.0.0.1:5000");
-  expect(resolveBase({}, { CLEAN_LOGIN_URL: "http://localhost:5001" })).toBe("http://localhost:5001");
-  expect(() => resolveBase({ port: "not-a-port" }, {})).toThrow(CliError);
+test("parseArgs recognizes --version, -v and --json without swallowing values or -- positionals", () => {
+  expect(parseArgs(["--version"])).toEqual({ positional: [], options: { version: true } });
+  expect(parseArgs(["-v"])).toEqual({ positional: [], options: { version: true } });
+  expect(parseArgs(["--version", "--json"])).toEqual({
+    positional: [],
+    options: { version: true, json: true },
+  });
+  expect(parseArgs(["--json", "version"])).toEqual({
+    positional: ["version"],
+    options: { json: true },
+  });
+  expect(parseArgs(["--note", "-v", "--", "-v"])).toEqual({
+    positional: ["-v"],
+    options: { note: "-v" },
+  });
+});
+
+test("resolveBase reads flags, env, service.json discovery, then the default port", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clean-login-resolve-base-"));
+  const emptyEnv = { MAGPIE_CLEAN_LOGIN_DATA: join(dir, "absent") };
+  try {
+    expect(resolveBase({}, emptyEnv)).toBe("http://127.0.0.1:3492");
+    expect(resolveBase({ port: "4321" }, emptyEnv)).toBe("http://127.0.0.1:4321");
+    expect(resolveBase({}, { ...emptyEnv, CLEAN_LOGIN_PORT: "4322" })).toBe("http://127.0.0.1:4322");
+    expect(resolveBase({ url: "http://127.0.0.1:5000/" }, emptyEnv)).toBe("http://127.0.0.1:5000");
+    expect(resolveBase({}, { ...emptyEnv, CLEAN_LOGIN_URL: "http://localhost:5001" })).toBe(
+      "http://localhost:5001",
+    );
+    expect(() => resolveBase({ port: "not-a-port" }, emptyEnv)).toThrow(CliError);
+    expect(() => resolveBase({ port: 0 }, emptyEnv)).toThrow(CliError);
+
+    // Valid service.json is discovered automatically when no explicit url/port is given.
+    const serviceFile = join(dir, SERVICE_FILE_NAME);
+    const dataEnv = { MAGPIE_CLEAN_LOGIN_DATA: dir };
+    writeFileSync(
+      serviceFile,
+      JSON.stringify({ port: 4567, host: "127.0.0.1", pid: 1234, version: pkgVersion }),
+      "utf8",
+    );
+    expect(resolveBase({}, dataEnv)).toBe("http://127.0.0.1:4567");
+    // Explicit flags and env vars beat service.json.
+    expect(resolveBase({ port: "4321" }, dataEnv)).toBe("http://127.0.0.1:4321");
+    expect(resolveBase({}, { ...dataEnv, CLEAN_LOGIN_PORT: "4322" })).toBe("http://127.0.0.1:4322");
+    expect(resolveBase({ url: "http://127.0.0.1:5000/" }, dataEnv)).toBe("http://127.0.0.1:5000");
+    expect(resolveBase({}, { ...dataEnv, CLEAN_LOGIN_URL: "http://localhost:5001" })).toBe(
+      "http://localhost:5001",
+    );
+
+    // Corrupt, invalid-port, and non-loopback service.json all fall back to 3492.
+    for (const bad of [
+      "{ not json",
+      "null",
+      "[]",
+      JSON.stringify({ port: 0, host: "127.0.0.1" }),
+      JSON.stringify({ port: 70000, host: "127.0.0.1" }),
+      JSON.stringify({ port: "4567", host: "127.0.0.1" }),
+      JSON.stringify({ port: 4567.5, host: "127.0.0.1" }),
+      JSON.stringify({ port: 4567, host: "evil.example" }),
+      JSON.stringify({ port: 4567, host: "192.168.1.10" }),
+      JSON.stringify({ port: 4567, host: "0.0.0.0" }),
+      JSON.stringify({ port: 4567, host: "" }),
+    ]) {
+      writeFileSync(serviceFile, bad, "utf8");
+      expect(resolveBase({}, dataEnv)).toBe("http://127.0.0.1:3492");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 // A fetch stub that records every request and serves a fixed response per
@@ -814,10 +881,61 @@ test("the shipped binary drives the live service end to end", async () => {
   expect(Array.isArray(JSON.parse(targets.stdout.trim()).targets)).toBe(true);
 });
 
+test("version, --version and -v output the package version offline in plain text or JSON", async () => {
+  for (const argv of [["version"], ["--version"], ["-v"]]) {
+    const fake = fakeFetch({});
+    const r = runner(fake);
+    expect(await r.run(argv)).toBe(0);
+    expect(r.out.join("")).toBe(`${pkgVersion}\n`);
+    expect(r.err).toEqual([]);
+    expect(fake.calls).toEqual([]);
+  }
+  for (const argv of [
+    ["version", "--json"],
+    ["--json", "version"],
+    ["--version", "--json"],
+    ["--json", "--version"],
+    ["-v", "--json"],
+  ]) {
+    const fake = fakeFetch({});
+    const r = runner(fake);
+    expect(await r.run(argv)).toBe(0);
+    expect(JSON.parse(r.out.join(""))).toEqual({ version: pkgVersion });
+    expect(r.err).toEqual([]);
+    expect(fake.calls).toEqual([]);
+  }
+  const rawFake = fakeFetch({});
+  const rawRunner = runner(rawFake);
+  expect(await rawRunner.run(["version", "--json", "--raw"])).toBe(0);
+  expect(rawRunner.out.join("")).toBe(`${JSON.stringify({ version: pkgVersion })}\n`);
+  expect(rawFake.calls).toEqual([]);
+
+  const extraFake = fakeFetch({});
+  await expect(runner(extraFake).run(["version", "extra"])).rejects.toMatchObject({
+    code: "unexpected_arg",
+  });
+  expect(extraFake.calls).toEqual([]);
+
+  expect(usage()).toContain("version [--json]");
+  expect(usage()).toContain("--version, -v");
+});
+
 test("the shipped binary reports a bad command as a JSON error and exits 1", async () => {
   const result = await cli("nonsense");
   expect(result.status).toBe(1);
   const error = JSON.parse(result.stderr.trim());
   expect(error.error).toBe("bad_command");
   expect(error.message).toContain("nonsense");
+});
+
+test("the shipped binary handles version and --version in plain text and --json", async () => {
+  const plain = await cli("version");
+  expect(plain.status).toBe(0);
+  expect(plain.stdout).toBe(`${pkgVersion}\n`);
+  expect(plain.stderr).toBe("");
+
+  const flagJson = await cli("--version", "--json");
+  expect(flagJson.status).toBe(0);
+  expect(JSON.parse(flagJson.stdout)).toEqual({ version: pkgVersion });
+  expect(flagJson.stderr).toBe("");
 });
