@@ -4,9 +4,10 @@
 // upgrade/reinstall state behind issue #134. Everything operates inside
 // tmpdirs; nothing touches the real plugin data.
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 export function tarOctal(value, length) {
@@ -91,15 +92,25 @@ export function makeHarness() {
   };
 }
 
+const requireFromHarness = createRequire(import.meta.url);
+
+// Resolve the installed impit package via Node module resolution instead of a
+// hardcoded `<repo>/node_modules/impit` path so tests pass inside git worktrees
+// that share a parent `node_modules`.
+export function resolveImpitSource(preferred) {
+  if (preferred && existsSync(preferred)) return preferred;
+  return dirname(requireFromHarness.resolve("impit/package.json"));
+}
+
 // A dependency tree shaped like a real install: <root>/lib/healer.mjs is the
 // entry file ensureImpitNativeBinding resolves from, <root>/node_modules/impit
-// is the (binding-less) impit package copied from this repository.
+// is the (binding-less) impit package resolved via module lookup.
 export function makeBrokenTree(harness, impitSource, { withPackageJson = true } = {}) {
   const root = harness.makeWorkdir();
   mkdirSync(join(root, "lib"), { recursive: true });
   writeFileSync(join(root, "lib", "healer.mjs"), "export {};\n");
   const impitRoot = join(root, "node_modules", "impit");
-  cpSync(impitSource, impitRoot, { recursive: true });
+  cpSync(resolveImpitSource(impitSource), impitRoot, { recursive: true });
   if (!withPackageJson) rmSync(join(impitRoot, "package.json"));
   return { root, entryFile: join(root, "lib", "healer.mjs"), impitRoot };
 }
