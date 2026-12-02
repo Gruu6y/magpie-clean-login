@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { BROWSER_DIR_ENV, browserEnvironmentRoot } from "../lib/browser-environment.mjs";
 import { camoufoxCacheEnv } from "../lib/camoufox-loader.mjs";
 import {
+  DEFAULT_PROXY_BYPASS,
   DISPLAY_ENV,
   FONTCONFIG_ENV,
   SYSTEM_FONTCONFIG_PATH,
@@ -17,6 +18,7 @@ import {
   SignInBrowserError,
   buildLaunchInput,
   hostEnv,
+  isSocks5Proxy,
   killChild,
   launchIdentityCheckBrowser,
   launchScoreBrowser,
@@ -88,11 +90,13 @@ test("the launch input pins the persistent profile and the fingerprint", () => {
   expect(input.launch.persistent_context).toBe(true);
   expect(input.launch.user_data_dir).toBe("/profiles/a");
   expect(input.launch.fingerprint).toBe(identity);
-  expect(input.launch.canvas_noise).toBe(false);
+  expect(input.launch.canvas_noise).toBe(true);
   expect(input.launch.enable_cache).toBe(true);
   expect(input.launch.humanize).toBe(true);
-  // No proxy means no proxy and no geoip lookup.
+  expect(input.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
+  // No proxy means no proxy, no webrtc block override, and no geoip lookup.
   expect("proxy" in input.launch).toBe(false);
+  expect("block_webrtc" in input.launch).toBe(false);
   expect("geoip" in input.launch).toBe(false);
   // No model directory is invented when the caller did not name one.
   expect(input.modelDir).toBeNull();
@@ -111,7 +115,7 @@ test("the launch input carries the plugin's own fpgen model directory", () => {
   expect("modelDir" in input.launch).toBe(false);
 });
 
-test("a proxy is normalized and turns geoip on", () => {
+test("a proxy is normalized with default bypass, WebRTC lock, and turns geoip on", () => {
   const input = buildLaunchInput({
     url: "https://x/signin",
     profileDir: "/profiles/a",
@@ -122,7 +126,9 @@ test("a proxy is normalized and turns geoip on", () => {
     server: "socks5://127.0.0.1:1080",
     username: "u",
     password: "p",
+    bypass: DEFAULT_PROXY_BYPASS,
   });
+  expect(input.launch.block_webrtc).toBe(true);
   expect(input.launch.geoip).toBe(true);
 });
 
@@ -213,9 +219,10 @@ test("openSignInBrowser passes the pin and the profile to camoufox", async () =>
     },
   });
   expect(calls.launchOptions.fingerprint).toBe(identity);
-  expect(calls.launchOptions.canvas_noise).toBe(false);
+  expect(calls.launchOptions.canvas_noise).toBe(true);
   expect(calls.launchOptions.enable_cache).toBe(true);
   expect(calls.launchOptions.humanize).toBe(true);
+  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
   expect(calls.launchOptions.executable_path).toBe(join(dir, "camoufox.exe"));
   expect(calls.newBrowser.persistent_context).toBe(true);
   expect(calls.newBrowser.from_options.user_data_dir).toBe(profileDir);
@@ -313,7 +320,12 @@ test("openSignInBrowser carries the proxy and geoip through", async () => {
       loadPlaywright: async () => ({ firefox: {} }),
     },
   });
-  expect(calls.launchOptions.proxy).toEqual({ server: "http://p:1" });
+  expect(calls.launchOptions.proxy).toEqual({
+    server: "http://p:1",
+    bypass: DEFAULT_PROXY_BYPASS,
+  });
+  expect(calls.launchOptions.block_webrtc).toBe(true);
+  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
   expect(calls.launchOptions.geoip).toBe(true);
 });
 
@@ -1578,6 +1590,7 @@ test("openSignInBrowser with purpose='account' allows empty or about:blank URL a
         return context;
       },
     };
+    let bridgeClosed = 0;
     const handle = await openSignInBrowser({
       executablePath: join(dir, "camoufox.exe"),
       url: rawUrl,
@@ -1589,22 +1602,34 @@ test("openSignInBrowser with purpose='account' allows empty or about:blank URL a
         checkExecutable: async () => true,
         loadCamoufox: async () => camoufox,
         loadPlaywright: async () => ({ firefox: {} }),
+        startLocalProxyBridge: async () => ({
+          server: "http://127.0.0.1:41001",
+          username: "bridge-u",
+          password: "bridge-p",
+          close: async () => {
+            bridgeClosed += 1;
+          },
+        }),
       },
     });
     expect(calls.gotoCalled).toBe(false);
     expect(handle.navigationError).toBeNull();
     expect(calls.launchOptions.fingerprint).toBe(identity);
-    expect(calls.launchOptions.canvas_noise).toBe(false);
+    expect(calls.launchOptions.canvas_noise).toBe(true);
     expect(calls.launchOptions.enable_cache).toBe(true);
     expect(calls.launchOptions.humanize).toBe(true);
     expect(calls.launchOptions.proxy).toEqual({
-      server: "socks5://127.0.0.1:1080",
-      username: "u",
-      password: "p",
+      server: "http://127.0.0.1:41001",
+      username: "bridge-u",
+      password: "bridge-p",
+      bypass: DEFAULT_PROXY_BYPASS,
     });
+    expect(calls.launchOptions.block_webrtc).toBe(true);
     expect(calls.launchOptions.geoip).toBe(true);
     expect(calls.newBrowser.persistent_context).toBe(true);
     expect(calls.newBrowser.from_options.user_data_dir).toBe(profileDir);
+    await handle.close();
+    expect(bridgeClosed).toBe(1);
   }
 });
 
@@ -2176,4 +2201,195 @@ test("killChild runs taskkill /T /F on win32 with safe fallbacks and skips taskk
       opts: { stdio: "ignore", windowsHide: true },
     },
   ]);
+});
+
+test("toPlaywrightProxy preserves password when username is empty, supports type='socks', and keeps bypass opt-in", () => {
+  expect(DEFAULT_PROXY_BYPASS).toBe("localhost,127.0.0.1,[::1],::1");
+  expect(
+    toPlaywrightProxy({ type: "http", host: "p.example", port: 8080, username: "", password: "secret" }),
+  ).toEqual({
+    server: "http://p.example:8080",
+    username: "",
+    password: "secret",
+  });
+  expect(
+    toPlaywrightProxy({ server: "http://p.example:8080", password: "secret" }),
+  ).toEqual({
+    server: "http://p.example:8080",
+    username: "",
+    password: "secret",
+  });
+  expect(
+    toPlaywrightProxy({ type: "http", host: "p.example", port: 8080, username: "", password: "" }),
+  ).toEqual({
+    server: "http://p.example:8080",
+  });
+  expect(toPlaywrightProxy({ type: "socks", host: "127.0.0.1", port: 1080 })).toEqual({
+    server: "socks5://127.0.0.1:1080",
+  });
+  expect(isSocks5Proxy({ type: "socks", host: "127.0.0.1", port: 1080 })).toBe(true);
+  expect(isSocks5Proxy({ server: "socks://127.0.0.1:1080" })).toBe(true);
+  expect(isSocks5Proxy({ server: "socks5://127.0.0.1:1080" })).toBe(true);
+  expect(isSocks5Proxy({ type: "socks4", host: "127.0.0.1", port: 1080 })).toBe(false);
+  expect(isSocks5Proxy({ type: "http", host: "127.0.0.1", port: 8080 })).toBe(false);
+});
+
+test("buildLaunchInput locks webgl_config, os, screen, geo permissions, proxy bypass, and direct locale/timezone", () => {
+  const identity = {
+    navigator: { platform: "Win32" },
+    screen: { width: 1440, height: 900 },
+    webgl_config: { vendor: "NVIDIA", renderer: "RTX 3070" },
+  };
+  const proxied = buildLaunchInput({
+    url: "https://x/signin",
+    profileDir: "/p",
+    identity,
+    proxy: { server: "http://p:8080" },
+  });
+  expect(proxied.launch.canvas_noise).toBe(true);
+  expect(proxied.launch.webgl_config).toEqual(["NVIDIA", "RTX 3070"]);
+  expect(proxied.launch.os).toBe("windows");
+  expect(proxied.launch.screen).toEqual({
+    minWidth: 1440,
+    maxWidth: 1440,
+    minHeight: 900,
+    maxHeight: 900,
+  });
+  expect(proxied.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
+  expect(proxied.launch.block_webrtc).toBe(true);
+  expect(proxied.launch.proxy.bypass).toBe(DEFAULT_PROXY_BYPASS);
+
+  // Direct mode with alignHostEnv aligns host locale/timezone cleanly.
+  const directAligned = buildLaunchInput({
+    url: "https://x/signin",
+    profileDir: "/p",
+    identity: {
+      navigator: { platform: "MacIntel" },
+      screen: { width: 1280, height: 800 },
+      window: { devicePixelRatio: 2 },
+      webgl_config: ["Apple", "Apple M2"],
+    },
+    alignHostEnv: true,
+    locale: "zh-CN",
+    timezone: "Asia/Shanghai",
+  });
+  expect(directAligned.launch.os).toBe("macos");
+  expect(directAligned.launch.screen).toEqual({
+    minWidth: 1280,
+    maxWidth: 2560,
+    minHeight: 800,
+    maxHeight: 1600,
+  });
+  expect(directAligned.launch.locale).toBe("zh-CN");
+  expect(directAligned.launch.config).toEqual({ timezone: "Asia/Shanghai" });
+  expect("block_webrtc" in directAligned.launch).toBe(false);
+});
+
+test("openSignInBrowser forwards fingerprint locks, skips geoip when MMDB is absent, and tears down SOCKS5 bridge on error and close", async () => {
+  const dir = await tempDir();
+  const calls = {};
+  let bridgeClosed = 0;
+  let contextClosed = 0;
+
+  const handle = await openSignInBrowser({
+    executablePath: join(dir, "camoufox.exe"),
+    url: "https://x/signin",
+    profileDir: join(dir, "p1"),
+    identity: {
+      navigator: { platform: "Linux x86_64" },
+      screen: { width: 1600, height: 900 },
+      webgl_config: { vendor: "Mesa", renderer: "RADV" },
+    },
+    proxy: { server: "socks://u:p@10.0.0.1:1080" },
+    deps: {
+      checkExecutable: async () => true,
+      hasGeoipDatabase: async () => false,
+      startLocalProxyBridge: async (rawProxy) => {
+        calls.bridgeInput = rawProxy;
+        return {
+          server: "http://127.0.0.1:45555",
+          username: "b-user",
+          password: "b-pass",
+          close: async () => {
+            bridgeClosed += 1;
+          },
+        };
+      },
+      loadCamoufox: async () => ({
+        async launchOptions(options) {
+          calls.launchOptions = options;
+          return {};
+        },
+        async NewBrowser() {
+          return {
+            pages: () => [{ goto: async () => {} }],
+            close: async () => {
+              contextClosed += 1;
+              throw new Error("already closed");
+            },
+          };
+        },
+      }),
+      loadPlaywright: async () => ({ firefox: {} }),
+    },
+  });
+
+  expect(calls.bridgeInput).toEqual({ server: "socks://u:p@10.0.0.1:1080" });
+  expect(calls.launchOptions.canvas_noise).toBe(true);
+  expect(calls.launchOptions.webgl_config).toEqual(["Mesa", "RADV"]);
+  expect(calls.launchOptions.os).toBe("linux");
+  expect(calls.launchOptions.screen).toEqual({
+    minWidth: 1600,
+    maxWidth: 1600,
+    minHeight: 900,
+    maxHeight: 900,
+  });
+  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
+  expect(calls.launchOptions.block_webrtc).toBe(true);
+  expect(calls.launchOptions.proxy).toEqual({
+    server: "http://127.0.0.1:45555",
+    username: "b-user",
+    password: "b-pass",
+    bypass: DEFAULT_PROXY_BYPASS,
+  });
+  expect("geoip" in calls.launchOptions).toBe(false);
+
+  // Idempotent close always tears down bridge even if context.close() throws.
+  await handle.close();
+  await handle.close();
+  expect(contextClosed).toBe(1);
+  expect(bridgeClosed).toBe(1);
+
+  // Launch failure path must also close the started SOCKS5 bridge.
+  let failedBridgeClosed = 0;
+  await expect(
+    openSignInBrowser({
+      executablePath: join(dir, "camoufox.exe"),
+      url: "https://x/signin",
+      profileDir: join(dir, "p2"),
+      identity: {},
+      proxy: { type: "socks", host: "127.0.0.1", port: 1080 },
+      deps: {
+        checkExecutable: async () => true,
+        startLocalProxyBridge: async () => ({
+          server: "http://127.0.0.1:46666",
+          username: "u2",
+          password: "p2",
+          close: async () => {
+            failedBridgeClosed += 1;
+          },
+        }),
+        loadCamoufox: async () => ({
+          async launchOptions() {
+            throw new Error("boom during launchOptions");
+          },
+          async NewBrowser() {
+            throw new Error("never reached");
+          },
+        }),
+        loadPlaywright: async () => ({ firefox: {} }),
+      },
+    }),
+  ).rejects.toMatchObject({ code: "launch_failed", status: 502 });
+  expect(failedBridgeClosed).toBe(1);
 });
