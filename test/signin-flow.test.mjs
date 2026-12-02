@@ -1181,3 +1181,61 @@ test("a silent hosted renewal skips syncAccountProxy so inherit exits in provide
     registration: null,
   });
 });
+
+test("startSignIn preserves 503/504 status and impit_* error codes from launchBrowser instead of coercing to 502", async () => {
+  const impitHarness = await harness({
+    methods: [browserMethod({ callback: async () => success() })],
+    launchBrowser: async () => {
+      throw new SignInBrowserError(
+        "impit_registry_unreachable",
+        "impit download failed; set CLEAN_LOGIN_IMPIT_REGISTRY",
+        503,
+      );
+    },
+  });
+  let impitErr;
+  try {
+    await impitHarness.controller.startSignIn({ provider: "workbuddy" });
+  } catch (caught) {
+    impitErr = caught;
+  }
+  expect(impitErr).toBeInstanceOf(SignInFlowError);
+  expect(impitErr.code).toBe("impit_registry_unreachable");
+  expect(impitErr.status).toBe(503);
+  expect(impitHarness.controller.status().error).toEqual({
+    code: "impit_registry_unreachable",
+    message: "impit download failed; set CLEAN_LOGIN_IMPIT_REGISTRY",
+  });
+
+  const timeoutHarness = await harness({
+    methods: [browserMethod({ callback: async () => success() })],
+    launchBrowser: async () => {
+      throw new SignInBrowserError("launch_timeout", "The login browser did not open in time.", 504);
+    },
+  });
+  let timeoutErr;
+  try {
+    await timeoutHarness.controller.startSignIn({ provider: "workbuddy" });
+  } catch (caught) {
+    timeoutErr = caught;
+  }
+  expect(timeoutErr).toBeInstanceOf(SignInFlowError);
+  expect(timeoutErr.code).toBe("launch_timeout");
+  expect(timeoutErr.status).toBe(504);
+
+  const genericHarness = await harness({
+    methods: [browserMethod({ callback: async () => success() })],
+    launchBrowser: async () => {
+      throw new Error("boom");
+    },
+  });
+  let genericErr;
+  try {
+    await genericHarness.controller.startSignIn({ provider: "workbuddy" });
+  } catch (caught) {
+    genericErr = caught;
+  }
+  expect(genericErr).toBeInstanceOf(SignInFlowError);
+  expect(genericErr.code).toBe("signin_failed");
+  expect(genericErr.status).toBe(502);
+});

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,8 @@ import {
   createAccountBrowserController,
   normalizeOpenUrl,
 } from "../lib/account-browser.mjs";
+import { SignInBrowserError } from "../lib/browser-launcher.mjs";
+import { ImpitNativeError } from "../lib/impit-native.mjs";
 
 const tempDirs = [];
 
@@ -1159,6 +1161,219 @@ test("open translates launchBrowser errors into safe path-free and credential-fr
   expect(throwingExeErr.status).toBe(503);
   expect(throwingExeErr.message).not.toContain(missingExe);
   expect(throwingExeErr.message).not.toContain(root);
+});
+
+test("impit_* launch errors survive translateLaunchError with status 503 and sanitized actionable messages", async () => {
+  const { root, env, configDir } = await makeWorkspace();
+  await writeProviders(configDir, {
+    providers: [{ id: "claude", proxy: "direct", accountProxies: {} }],
+  });
+  await seedAccount(env, { provider: "claude", key: "claude#impit", accountId: "impit@example.com" });
+
+  // 1. SignInBrowserError with impit_* code from host IPC.
+  const ipcCtrl = createAccountBrowserController({
+    env,
+    resolveExecutable: async () => "/fake/camoufox",
+    launchBrowser: async () => {
+      throw new SignInBrowserError(
+        "impit_registry_unreachable",
+        `impit repair failed via http://u:pw-acct@proxy:8080 at ${root}; set CLEAN_LOGIN_IMPIT_REGISTRY`,
+        503,
+      );
+    },
+  });
+  let ipcErr;
+  try {
+    await ipcCtrl.open({ provider: "claude", key: "claude#impit" });
+  } catch (caught) {
+    ipcErr = caught;
+  }
+  expect(ipcErr).toBeInstanceOf(AccountBrowserError);
+  expect(ipcErr.code).toBe("impit_registry_unreachable");
+  expect(ipcErr.status).toBe(503);
+  expect(ipcErr.message).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+  expect(ipcErr.message).not.toContain("prepare it on the Providers page first");
+  expect(ipcErr.message).not.toContain("pw-acct");
+  expect(ipcErr.message).not.toContain(root);
+
+  // 2. Raw ImpitNativeError directly thrown during launch.
+  const nativeCtrl = createAccountBrowserController({
+    env,
+    resolveExecutable: async () => "/fake/camoufox",
+    launchBrowser: async () => {
+      throw new ImpitNativeError(
+        "impit_install_failed",
+        `EACCES: mkdir '${root}/node_modules/.cl-heal' via http://u:pw-raw@10.0.0.1:8080`,
+      );
+    },
+  });
+  let nativeErr;
+  try {
+    await nativeCtrl.open({ provider: "claude", key: "claude#impit" });
+  } catch (caught) {
+    nativeErr = caught;
+  }
+  expect(nativeErr).toBeInstanceOf(AccountBrowserError);
+  expect(nativeErr.code).toBe("impit_install_failed");
+  expect(nativeErr.status).toBe(503);
+  expect(nativeErr.message).toContain("EACCES");
+  expect(nativeErr.message).not.toContain("pw-raw");
+  expect(nativeErr.message).not.toContain(root);
+});
+
+test("close() during starting cancels the in-flight launch, closes late handle, and exposes isBusy/isStarting/listOpen", async () => {
+  const { env, configDir } = await makeWorkspace();
+  await writeProviders(configDir, {
+    providers: [{ id: "claude", proxy: "direct", accountProxies: {} }],
+  });
+  await seedAccount(env, { provider: "claude", key: "claude#race", accountId: "race@example.com" });
+
+  let markEntered;
+  const entered = new Promise((resolve) => {
+    markEntered = resolve;
+  });
+  let releaseLaunch;
+  const launchGate = new Promise((resolve) => {
+    releaseLaunch = resolve;
+  });
+  let lateClosed = 0;
+  let attempts = 0;
+  const { launcher } = makeFakeLauncher({
+    async onLaunch(_args, handle) {
+      attempts += 1;
+      if (attempts === 1) {
+        markEntered();
+        await launchGate;
+        return {
+          ...handle,
+          async close() {
+            lateClosed += 1;
+          },
+        };
+      }
+      return handle;
+    },
+  });
+
+  const ctrl = createAccountBrowserController({
+    env,
+    resolveExecutable: async () => "/fake/camoufox",
+    launchBrowser: launcher,
+  });
+
+  // 1. Start launch and pause inside launchBrowser (60s starting window).
+  const pendingOpen = ctrl.open({ provider: "claude", key: "claude#race" });
+  await entered;
+  expect(ctrl.isStarting("claude", "claude#race")).toBe(true);
+  expect(ctrl.isBusy("claude", "claude#race")).toBe(true);
+  expect(ctrl.isOpen("claude", "claude#race")).toBe(true);
+  expect(ctrl.listOpen()).toEqual([
+    { provider: "claude", key: "claude#race", openedAt: null, exit: null, starting: true },
+  ]);
+
+  // 2. Calling close(provider, key) during starting marks cancelled and returns closed: true.
+  const firstClose = await ctrl.close("claude", "claude#race");
+  expect(firstClose).toEqual({
+    closed: true,
+    browser: { open: false, openedAt: null, exit: null, exitChanged: false },
+  });
+  // Calling close() a second time while already cancelling is a safe no-op.
+  const secondClose = await ctrl.close("claude", "claude#race");
+  expect(secondClose.closed).toBe(false);
+
+  // 3. When launchBrowser resolves late, handle.close() is called immediately and nothing enters active.
+  releaseLaunch();
+  await expect(pendingOpen).rejects.toMatchObject({ code: "browser_closed", status: 409 });
+  expect(lateClosed).toBe(1);
+  expect(ctrl.isStarting("claude", "claude#race")).toBe(false);
+  expect(ctrl.isBusy("claude", "claude#race")).toBe(false);
+  expect(ctrl.isOpen("claude", "claude#race")).toBe(false);
+  expect(ctrl.listOpen()).toEqual([]);
+
+  // 4. Subsequent open succeeds cleanly.
+  const reopened = await ctrl.open({ provider: "claude", key: "claude#race" });
+  expect(reopened.open).toBe(true);
+  expect(ctrl.isStarting("claude", "claude#race")).toBe(false);
+  expect(ctrl.isBusy("claude", "claude#race")).toBe(true);
+  await ctrl.closeAll();
+
+  // 5. close(provider, key) before launchBrowser is reached prevents spawning altogether.
+  let markResolveEntered;
+  const resolveEntered = new Promise((resolve) => {
+    markResolveEntered = resolve;
+  });
+  let releaseResolve;
+  const resolveGate = new Promise((resolve) => {
+    releaseResolve = resolve;
+  });
+  let earlyLaunchCalls = 0;
+  const earlyCtrl = createAccountBrowserController({
+    env,
+    resolveExecutable: async () => "/fake/camoufox",
+    resolveExit: async () => {
+      markResolveEntered();
+      await resolveGate;
+      return { ok: true, mode: "direct", effectiveMode: "direct", proxy: null, proxyId: null };
+    },
+    launchBrowser: async () => {
+      earlyLaunchCalls += 1;
+      return makeFakeLauncher().launcher();
+    },
+  });
+  const earlyOpen = earlyCtrl.open({ provider: "claude", key: "claude#race" });
+  await resolveEntered;
+  expect((await earlyCtrl.close("claude", "claude#race")).closed).toBe(true);
+  releaseResolve();
+  await expect(earlyOpen).rejects.toMatchObject({ code: "browser_closed", status: 409 });
+  expect(earlyLaunchCalls).toBe(0);
+  expect(earlyCtrl.isBusy("claude", "claude#race")).toBe(false);
+});
+
+test("ui/app.js maps impit_* error codes across account browser, environment, and sign-in in all 4 locales", () => {
+  const app = readFileSync(join(import.meta.dir, "..", "ui", "app.js"), "utf8");
+  const extractObject = (marker) => {
+    const match = new RegExp(`${marker}\\s*=\\s*(\\{[\\s\\S]*?\\n\\};)`).exec(app);
+    if (!match) throw new Error(`${marker} not found in ui/app.js`);
+    return new Function(`return ${match[1].replace(/;$/, "")}`)();
+  };
+
+  const messages = extractObject("const messages");
+  const accountKeys = extractObject("const accountBrowserErrorKeys");
+  const envKeys = extractObject("const environmentErrorKeys");
+  const impitCodes = [
+    "impit_missing",
+    "impit_package_missing",
+    "impit_platform_unsupported",
+    "impit_registry_unreachable",
+    "impit_download_failed",
+    "impit_integrity_mismatch",
+    "impit_checksum_mismatch",
+    "impit_install_failed",
+    "impit_heal_failed",
+  ];
+
+  for (const code of impitCodes) {
+    expect(typeof accountKeys[code]).toBe("string");
+    expect(typeof envKeys[code]).toBe("string");
+  }
+
+  for (const lang of ["en", "zh-Hans", "zh-Hant", "ja"]) {
+    const locale = messages[lang];
+    for (const key of [
+      "errorImpitNetwork",
+      "errorImpitChecksum",
+      "errorImpitInstallFailed",
+      "errorImpitMissing",
+      "errorImpitPlatformUnsupported",
+    ]) {
+      expect(typeof locale[key]).toBe("string");
+      expect(locale[key]).toContain("impit");
+    }
+    expect(locale.errorImpitNetwork).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+    expect(locale.errorImpitChecksum).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+    expect(locale.errorImpitInstallFailed).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+    expect(locale.errorImpitMissing).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+  }
 });
 
 

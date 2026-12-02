@@ -19,6 +19,7 @@ import {
   MODEL_EXTRACTED_BYTES,
   MODEL_STAMP_FILE,
   createEnvironmentManager,
+  defaultInstaller,
   defaultModelInstaller,
   directoryBytes,
   findExecutable,
@@ -27,7 +28,9 @@ import {
   platformAsset,
   requiredDiskBytes,
   resolveBrowserAsset,
+  scrubSensitiveImpitText,
 } from "../lib/browser-environment.mjs";
+import { ImpitNativeError } from "../lib/impit-native.mjs";
 
 const tempDirs = [];
 
@@ -727,4 +730,101 @@ test("prepare refuses an unsupported platform before the disk check", async () =
   expect(status.downloadBytes).toBe(MODEL_DOWNLOAD_BYTES);
   expect(status.extractedBytes).toBe(MODEL_EXTRACTED_BYTES);
   expect(status.requiredDiskBytes).toBe(requiredDiskBytes("win32", "arm64"));
+});
+
+test("defaultInstaller preserves structured ImpitNativeError codes and sanitizes details", async () => {
+  const root = await tempRoot();
+  const cases = [
+    "impit_missing",
+    "impit_package_missing",
+    "impit_registry_unreachable",
+    "impit_download_failed",
+    "impit_install_failed",
+    "impit_integrity_mismatch",
+    "impit_checksum_mismatch",
+    "impit_platform_unsupported",
+  ];
+
+  for (const code of cases) {
+    const err = await captureRejection(() =>
+      defaultInstaller({
+        dir: root,
+        env: {},
+        platform: "win32",
+        arch: "x64",
+        loadCamoufox: async () => {
+          throw new ImpitNativeError(
+            code,
+            `GET https://alice:top-secret-pw@registry.example/pkg failed in C:\\Users\\Alice\\plugin\\node_modules`,
+          );
+        },
+      }),
+    );
+    expect(err).toBeInstanceOf(EnvironmentError);
+    expect(err.code).toBe(code);
+    expect(err.code).not.toBe("installer_unavailable");
+    expect(err.status).toBe(503);
+    expect(err.message).not.toContain("top-secret-pw");
+    expect(err.message).not.toContain("alice:top-secret-pw");
+    expect(err.message).not.toContain("C:\\Users\\Alice");
+  }
+
+  expect(
+    scrubSensitiveImpitText(
+      "failed http://u:p@10.0.0.1:8080/x at '/home/alice/secret/file' and C:\\Secret\\file.node",
+    ),
+  ).toBe("failed http://10.0.0.1:8080/x at [path] and [path]");
+});
+
+test("prepare() preserves ImpitNativeError code and actionable message in job().error", async () => {
+  const root = await tempRoot();
+  const manager1 = createEnvironmentManager({
+    root,
+    env: {},
+    platform: "win32",
+    arch: "x64",
+    freeBytes: 10 * 1024 * 1024 * 1024,
+    installer: async (opts) =>
+      defaultInstaller({
+        ...opts,
+        loadCamoufox: async () => {
+          throw new ImpitNativeError(
+            "impit_registry_unreachable",
+            "timeout reaching https://u:pw-env@registry.npmjs.org/impit-win32-x64-msvc",
+          );
+        },
+      }),
+    modelInstaller: async () => ({ installed: true }),
+  });
+
+  await manager1.prepare();
+  await manager1.whenSettled();
+  const job1 = manager1.job();
+  expect(job1.state).toBe("error");
+  expect(job1.error.code).toBe("impit_registry_unreachable");
+  expect(job1.error.message).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+  expect(job1.error.message).not.toContain("pw-env");
+
+  const manager2 = createEnvironmentManager({
+    root: await tempRoot(),
+    env: {},
+    platform: "win32",
+    arch: "x64",
+    freeBytes: 10 * 1024 * 1024 * 1024,
+    installer: async () => {
+      throw new ImpitNativeError(
+        "impit_install_failed",
+        "EACCES: permission denied, mkdir '/private/users/bob/node_modules/.cl-heal'",
+      );
+    },
+    modelInstaller: async () => ({ installed: true }),
+  });
+
+  await manager2.prepare();
+  await manager2.whenSettled();
+  const job2 = manager2.job();
+  expect(job2.state).toBe("error");
+  expect(job2.error.code).toBe("impit_install_failed");
+  expect(job2.error.message).toContain("EACCES");
+  expect(job2.error.message).not.toContain("/private/users/bob");
 });
