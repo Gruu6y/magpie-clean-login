@@ -19,17 +19,24 @@ test("a phone account is normalized to its bare eleven digits", () => {
   expect(normalizeAssetAccount("cn-phone", "138 0013 8000")).toBe("13800138000");
   expect(normalizeAssetAccount("cn-phone", "139-0013-8001")).toBe("13900138001");
   expect(normalizeAssetAccount("cn-phone", " 13800138000 ")).toBe("13800138000");
+  expect(normalizeAssetAccount("cn-phone", "+86 138-0013-8000")).toBe("13800138000");
+  expect(normalizeAssetAccount("cn-phone", "+8613800138000")).toBe("13800138000");
+  expect(normalizeAssetAccount("cn-phone", "0086 138 0013 8000")).toBe("13800138000");
+  expect(normalizeAssetAccount("cn-phone", "86-138 0013 8000")).toBe("13800138000");
+  expect(normalizeAssetAccount("cn-phone", "(138) 0013 8000")).toBe("13800138000");
+  expect(normalizeAssetAccount("cn-phone", "＋86\u3000138\uFF0D0013\uFF0D8000")).toBe("13800138000");
   expect(normalizeAssetAccount("cn-phone", 42)).toBe("");
 });
 
 test("an email account is only trimmed, never rewritten", () => {
   expect(normalizeAssetAccount("google-mail", "  Owner@Example.com  ")).toBe("Owner@Example.com");
   expect(normalizeAssetAccount("apple-id", "apple@example.com")).toBe("apple@example.com");
+  expect(normalizeAssetAccount("apple-id", "  Apple@Example.com  ")).toBe("Apple@Example.com");
   expect(normalizeAssetAccount("microsoft-mail", undefined)).toBe("");
 });
 
-test("the three email types accept an email and reject a phone number", () => {
-  for (const type of ["google-mail", "microsoft-mail", "apple-id"]) {
+test("google-mail and microsoft-mail accept an email and reject a phone number", () => {
+  for (const type of ["google-mail", "microsoft-mail"]) {
     expect(validateAssetForm({ type, account: "name@example.com", note: "" })).toBeNull();
     expect(validateAssetForm({ type, account: "13800138000", note: "" })).toBe("invalid_account");
     expect(validateAssetForm({ type, account: "missing@tld", note: "" })).toBe("invalid_account");
@@ -39,11 +46,30 @@ test("the three email types accept an email and reject a phone number", () => {
   }
 });
 
+test("apple-id accepts both emails and CN or international E.164 phone numbers", () => {
+  expect(validateAssetForm({ type: "apple-id", account: "name@example.com", note: "" })).toBeNull();
+  expect(validateAssetForm({ type: "apple-id", account: "13800138000", note: "" })).toBeNull();
+  expect(validateAssetForm({ type: "apple-id", account: "+86 138-0013-8000", note: "" })).toBeNull();
+  expect(normalizeAssetAccount("apple-id", "+86 138-0013-8000")).toBe("13800138000");
+  expect(validateAssetForm({ type: "apple-id", account: "+1 (415) 555-2671", note: "" })).toBeNull();
+  expect(normalizeAssetAccount("apple-id", "+1 (415) 555-2671")).toBe("+14155552671");
+  expect(validateAssetForm({ type: "apple-id", account: "+81 90-1234-5678", note: "" })).toBeNull();
+  expect(normalizeAssetAccount("apple-id", "+81 90-1234-5678")).toBe("+819012345678");
+  expect(validateAssetForm({ type: "apple-id", account: "   ", note: "" })).toBe("account_required");
+  for (const bad of ["missing@tld", "@example.com", "+123456", "+01234567", "+1234567890123456", "not-a-phone"]) {
+    expect(validateAssetForm({ type: "apple-id", account: bad, note: "" })).toBe("invalid_account");
+  }
+});
+
 test("cn-phone accepts a normalized mobile number and rejects others", () => {
   expect(validateAssetForm({ type: "cn-phone", account: "13800138000", note: "" })).toBeNull();
   expect(validateAssetForm({ type: "cn-phone", account: "138 0013 8000", note: "" })).toBeNull();
   expect(validateAssetForm({ type: "cn-phone", account: "139-0013-8001", note: "" })).toBeNull();
-  for (const account of ["12345", "23800138000", "12800138000", "1380013800", "138001380000", "a@example.com"]) {
+  expect(validateAssetForm({ type: "cn-phone", account: "+86 138-0013-8000", note: "" })).toBeNull();
+  expect(validateAssetForm({ type: "cn-phone", account: "0086 13800138000", note: "" })).toBeNull();
+  expect(validateAssetForm({ type: "cn-phone", account: "86-138-0013-8000", note: "" })).toBeNull();
+  expect(validateAssetForm({ type: "cn-phone", account: "(138) 0013 8000", note: "" })).toBeNull();
+  for (const account of ["12345", "23800138000", "12800138000", "1380013800", "138001380000", "86138001380", "+86 12800138000", "+1 415 555 2671", "a@example.com"]) {
     expect(validateAssetForm({ type: "cn-phone", account, note: "" })).toBe("invalid_account");
   }
 });
