@@ -7,11 +7,13 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CLIENT_HEADER as SERVER_CLIENT_HEADER,
   SERVICE_FILE_NAME as SERVER_SERVICE_FILE_NAME,
   startServer,
   TOKEN_HEADER as SERVER_TOKEN_HEADER,
 } from "../lib/server.mjs";
 import {
+  CLIENT_HEADER,
   CliError,
   DEFAULT_PORT,
   SERVICE_FILE_NAME,
@@ -33,8 +35,9 @@ const PAGE = `<!doctype html><html><head><meta name="${TOKEN_META_NAME}" content
 
 // ---------- pure helpers ----------
 
-test("the CLI uses the same token header and service file name as the service", () => {
+test("the CLI uses the same token header, client header and service file name as the service", () => {
   expect(TOKEN_HEADER).toBe(SERVER_TOKEN_HEADER);
+  expect(CLIENT_HEADER).toBe(SERVER_CLIENT_HEADER);
   expect(SERVICE_FILE_NAME).toBe(SERVER_SERVICE_FILE_NAME);
   expect(DEFAULT_PORT).toBe(3492);
 });
@@ -237,6 +240,7 @@ test("the page token is discovered automatically on loopback and sent on every A
   expect(fake.calls[0].path).toBe("/");
   expect(fake.calls[1].path).toBe("/api/agent");
   expect(fake.calls[1].headers[TOKEN_HEADER]).toBe(TOKEN);
+  expect(fake.calls[1].headers[CLIENT_HEADER]).toBe("1");
   // The token never reaches stdout.
   expect(r.out.join("")).not.toContain(TOKEN);
   expect(r.err).toEqual([]);
@@ -938,4 +942,63 @@ test("the shipped binary handles version and --version in plain text and --json"
   expect(flagJson.status).toBe(0);
   expect(JSON.parse(flagJson.stdout)).toEqual({ version: pkgVersion });
   expect(flagJson.stderr).toBe("");
+});
+
+test("native start parses --proxy, --account, --rotate, sends CLIENT_HEADER, and preserves userCode", async () => {
+  expect(
+    parseArgs(["native", "start", "--provider", "codex", "--account", "codex#1", "--rotate", "--raw"]),
+  ).toEqual({
+    positional: ["native", "start"],
+    options: { provider: "codex", account: "codex#1", rotate: true, raw: true },
+  });
+
+  const flowPayload = {
+    state: "waiting",
+    agent: "codex",
+    url: "https://auth.openai.com/device",
+    code: "ABCD-1234",
+    userCode: "ABCD-1234",
+  };
+  const fake = fakeFetch({
+    "/api/native-signin": [{ flow: flowPayload, __status: 202 }, { flow: flowPayload }],
+  });
+  const r = runner(fake);
+  await r.run([
+    "native",
+    "start",
+    "--provider",
+    "codex",
+    "--proxy",
+    "p-1",
+    "--account",
+    "codex#1",
+    "--rotate",
+    "--token",
+    TOKEN,
+  ]);
+  expect(fake.calls[0].body).toEqual({
+    agent: "codex",
+    proxy: { mode: "proxy", proxyId: "p-1" },
+    account: { key: "codex#1", rotate: true },
+  });
+  expect(fake.calls[0].headers[CLIENT_HEADER]).toBe("1");
+  expect(stdout(r).flow).toEqual(flowPayload);
+  expect(stdout(r).flow.userCode).toBe("ABCD-1234");
+
+  const directFake = fakeFetch({
+    "/api/native-signin": [{ flow: flowPayload, __status: 202 }, { flow: flowPayload }],
+  });
+  await runner(directFake).run(["native", "start", "--agent", "gemini", "--proxy", "direct", "--token", TOKEN]);
+  expect(directFake.calls[0].body).toEqual({
+    agent: "gemini",
+    proxy: { mode: "direct" },
+  });
+
+  await expect(
+    runner(fakeFetch({})).run(["native", "start", "--provider", "codex", "--rotate", "--token", TOKEN]),
+  ).rejects.toMatchObject({ code: "missing_argument" });
+
+  expect(usage()).toContain("--proxy ID|direct");
+  expect(usage()).toContain("--account KEY");
+  expect(usage()).toContain("--rotate");
 });

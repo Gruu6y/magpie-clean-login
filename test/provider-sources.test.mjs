@@ -158,10 +158,10 @@ test("case a: a provider in both sources is normal and carries the local sign-in
   }
 });
 
-test("claude (token-import) keeps nativeSignIn false even when magpie lists it", () => {
+test("claude (token-import) and uninstalled antigravity keep nativeSignIn false even when magpie lists them", () => {
   const view = mergeProviderSources({ local: LOCAL, magpie: ["antigravity", "codex", "claude"] });
   const byId = Object.fromEntries(view.providers.map((provider) => [provider.id, provider]));
-  expect(byId.antigravity.nativeSignIn).toBe(true);
+  expect(byId.antigravity.nativeSignIn).toBe(false);
   expect(byId.codex.nativeSignIn).toBe(true);
   expect(byId.claude.nativeSignIn).toBe(false);
   expect(providerCanSignIn(byId.claude)).toBe(false);
@@ -170,20 +170,16 @@ test("claude (token-import) keeps nativeSignIn false even when magpie lists it",
 
 test("NATIVE_ACCOUNT_AGENTS and nativeAgentId gate native sign-in to built-in CLI agents", () => {
   expect([...NATIVE_ACCOUNT_AGENTS]).toEqual([
-    "claude",
     "codex",
     "copilot",
     "gemini",
-    "antigravity",
-    "zed",
-    "factory",
-    "mimo",
   ]);
   expect(nativeAgentId("  Gemini ")).toBe("gemini");
-  expect(nativeAgentId("mystery-ai")).toBeNull();
-  expect(nativeAgentId("xfyun")).toBeNull();
-  expect(nativeAgentId("")).toBeNull();
-  expect(nativeAgentId(null)).toBeNull();
+  expect(nativeAgentId("codex")).toBe("codex");
+  expect(nativeAgentId("copilot")).toBe("copilot");
+  for (const retired of ["claude", "antigravity", "zed", "factory", "mimo", "mystery-ai", "xfyun", "", null]) {
+    expect(nativeAgentId(retired)).toBeNull();
+  }
 
   const customLocal = [{ ...LOCAL[0], id: "custom-oauth", agentId: "custom-oauth", name: "Custom OAuth" }];
   const view = mergeProviderSources({ local: customLocal, magpie: ["custom-oauth"] });
@@ -260,27 +256,27 @@ test("an unavailable magpie list degrades to the local registry without false cl
 test("an unreadable magpie list cannot take away a built-in provider's sign-in entry", () => {
   // Regression for the card that showed only "report a problem": the native
   // door was gated on `inMagpie`, so a failed `providers:list` handover removed
-  // the only entry antigravity has. That door is `magpie accounts add <agent>`,
+  // the only entry codex has. That door is `magpie accounts add <agent>`,
   // which never reads the list, so the entry has to survive the failed read.
   const view = mergeProviderSources({ local: LOCAL, magpie: undefined });
   const byId = Object.fromEntries(view.providers.map((provider) => [provider.id, provider]));
-  expect(byId.antigravity.nativeSignIn).toBe(true);
-  expect(providerCanSignIn(byId.antigravity)).toBe(true);
-  expect(signInDoor(byId.antigravity)).toBe("native");
   expect(byId.codex.nativeSignIn).toBe(true);
-  // A token-import provider is not a browser door: nothing is invented for it.
+  expect(providerCanSignIn(byId.codex)).toBe(true);
+  expect(signInDoor(byId.codex)).toBe("native");
+  // Uninstalled antigravity and token-import claude do not receive a native door.
+  expect(byId.antigravity.nativeSignIn).toBe(false);
   expect(byId.claude.nativeSignIn).toBe(false);
   // The card still says honestly that magpie's list was never read.
-  expect(byId.antigravity.presence).toBe("local-unknown");
-  expect(byId.antigravity.presenceNote).toBeNull();
+  expect(byId.codex.presence).toBe("local-unknown");
+  expect(byId.codex.presenceNote).toBeNull();
 });
 
 test("a magpie list that WAS read keeps the final say over the native door", () => {
   const view = mergeProviderSources({ local: LOCAL, magpie: ["workbuddy"] });
   const byId = Object.fromEntries(view.providers.map((provider) => [provider.id, provider]));
-  expect(byId.antigravity.nativeSignIn).toBe(false);
-  expect(providerCanSignIn(byId.antigravity)).toBe(false);
-  expect(byId.antigravity.presence).toBe("local-only");
+  expect(byId.codex.nativeSignIn).toBe(false);
+  expect(providerCanSignIn(byId.codex)).toBe(false);
+  expect(byId.codex.presence).toBe("local-only");
 });
 
 test("an installed plugin still wins over the native door when the list is unreadable", () => {
@@ -500,4 +496,47 @@ test("mergeProviderSources preserves raw pluginProviderId alongside slugged card
   expect(byId["my-magpie-provider"].id).toBe("my-magpie-provider");
   expect(byId["my-magpie-provider"].pluginProviderId).toBe("My_Magpie_Provider");
   expect(byId["my-magpie-provider"].signInProvider).toBe("My_Magpie_Provider");
+});
+
+test("uninstalled antigravity populates pluginPackage and sources.market from matching catalog entry", () => {
+  for (const catalogProvider of [
+    { id: "antigravity", name: "Google Antigravity", package: "@magpie-community/opencode-antigravity-auth" },
+    { id: "agy", name: "AGY", package: "@magpie-community/opencode-agy-auth" },
+  ]) {
+    const view = mergeProviderSources({
+      local: LOCAL,
+      magpie: ["antigravity", "codex"],
+      plugins: { available: true, providers: [] },
+      catalog: { available: true, providers: [catalogProvider] },
+    });
+    const agy = view.providers.find((p) => p.id === "antigravity");
+    expect(agy.nativeSignIn).toBe(false);
+    expect(agy.pluginPackage).toBe(catalogProvider.package);
+    expect(agy.sources).toEqual({ local: true, magpie: true, market: true });
+    expect(view.providers.filter((p) => p.presence === "catalog")).toHaveLength(0);
+  }
+
+  // When an installed plugin covers antigravity, the installed plugin wins.
+  const installed = mergeProviderSources({
+    local: LOCAL,
+    magpie: ["antigravity"],
+    plugins: {
+      available: true,
+      providers: [
+        {
+          id: "antigravity",
+          package: "@installed/antigravity",
+          methods: [{ type: "oauth", label: "Antigravity (browser)", category: "browser", runnable: true }],
+        },
+      ],
+    },
+    catalog: {
+      available: true,
+      providers: [{ id: "agy", name: "AGY", package: "@magpie-community/opencode-agy-auth" }],
+    },
+  });
+  const agyInstalled = installed.providers.find((p) => p.id === "antigravity");
+  expect(agyInstalled.pluginPackage).toBe("@installed/antigravity");
+  expect(agyInstalled.sources).toEqual({ local: true, magpie: true });
+  expect(signInDoor(agyInstalled)).toBe("plugin");
 });
