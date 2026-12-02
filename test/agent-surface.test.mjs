@@ -172,6 +172,7 @@ test("compactProvider drops all prose and keeps only actionable fields", () => {
       "methods",
       "name",
       "nativeSignIn",
+      "pluginPackage",
       "presence",
       "signInMode",
       "signInProvider",
@@ -187,6 +188,7 @@ test("compactProvider drops all prose and keeps only actionable fields", () => {
     canSignIn: true,
     nativeSignIn: false,
     signInProvider: "@magpie/workbuddy",
+    pluginPackage: "@magpie/workbuddy",
     methods: [
       {
         label: "WorkBuddy (browser)",
@@ -377,6 +379,8 @@ test("agentDigest assembles counts, job states and the command catalog", () => {
     score: "idle",
     check: "idle",
     environment: "idle",
+    marketInstall: "idle",
+    renewHosting: "idle",
   });
   expect(digest.state.providers).toHaveLength(2);
   expect(digest.state.proxies).toHaveLength(1);
@@ -499,4 +503,65 @@ test("AGENT_COMMANDS advertises native start --proxy, --account and --rotate", (
   expect(nativeStart.args).toContain("--proxy");
   expect(nativeStart.args).toContain("--account");
   expect(nativeStart.args).toContain("--rotate");
+});
+
+test("compactProvider exposes pluginPackage null when absent and agentDigest forwards marketInstall and renewHosting", () => {
+  expect(compactProvider({ id: "claude", presence: "catalog", pluginPackage: "@magpie/claude" }).pluginPackage).toBe(
+    "@magpie/claude",
+  );
+  expect(compactProvider({ id: "codex" }).pluginPackage).toBeNull();
+
+  const digest = agentDigest({
+    version: "0.1.40",
+    port: 3492,
+    jobs: { marketInstall: "running", renewHosting: "running" },
+  });
+  expect(digest.state.jobs.marketInstall).toBe("running");
+  expect(digest.state.jobs.renewHosting).toBe("running");
+});
+
+test("AGENT_COMMANDS covers parity subcommands across proxies, accounts, signin, check and utilities", () => {
+  const names = new Set(AGENT_COMMANDS.map((entry) => entry.command));
+  for (const expected of [
+    "proxies add",
+    "proxies update",
+    "proxies delete",
+    "proxies targets",
+    "proxies test-all",
+    "accounts import plan",
+    "accounts import run",
+    "accounts delete",
+    "accounts note",
+    "accounts exit",
+    "accounts prune",
+    "accounts browser",
+    "accounts browser open",
+    "accounts browser close",
+    "accounts hosting",
+    "accounts hosting get",
+    "accounts hosting enable",
+    "accounts hosting disable",
+    "accounts hosting run",
+    "accounts hosting cancel",
+    "assets",
+    "assets add",
+    "assets get",
+    "assets update",
+    "assets delete",
+    "signin start",
+    "score cancel",
+    "env cancel",
+    "check",
+    "check run",
+    "check cancel",
+    "market status",
+    "market install",
+    "report",
+    "version",
+  ]) {
+    expect(names.has(expected)).toBe(true);
+  }
+  const signinStart = AGENT_COMMANDS.find((entry) => entry.command === "signin start");
+  expect(signinStart.args).toContain("--account");
+  expect(signinStart.args).toContain("--rotate");
 });

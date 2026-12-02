@@ -1002,3 +1002,219 @@ test("native start parses --proxy, --account, --rotate, sends CLIENT_HEADER, and
   expect(usage()).toContain("--account KEY");
   expect(usage()).toContain("--rotate");
 });
+
+test("accounts browser status supports explicit status subcommand alongside bare form", async () => {
+  const fake = fakeFetch({});
+  const r = runner(fake);
+  const args = ["--token", TOKEN];
+  const slotKey = "workbuddy#ab12";
+  const encoded = encodeURIComponent(slotKey);
+
+  await r.run(["accounts", "browser", "status", "workbuddy", slotKey, ...args]);
+  expect(fake.calls).toHaveLength(1);
+  expect(`${fake.calls[0].method} ${fake.calls[0].path}`).toBe(
+    `GET /api/accounts/workbuddy/${encoded}/browser`,
+  );
+
+  await expect(
+    r.run(["accounts", "browser", "status", "workbuddy", slotKey, "extra", ...args]),
+  ).rejects.toMatchObject({ code: "unexpected_arg" });
+  expect(usage()).toContain("accounts browser status <provider> <key>");
+});
+
+test("accounts hosting get/status/enable/disable/run/cancel map to per-account hosting routes", async () => {
+  const fake = fakeFetch({});
+  const r = runner(fake);
+  const args = ["--token", TOKEN];
+  const slotKey = "codex#1";
+  const encoded = encodeURIComponent(slotKey);
+
+  await r.run(["accounts", "hosting", "get", "codex", slotKey, ...args]);
+  await r.run(["accounts", "hosting", "status", "codex", slotKey, ...args]);
+  await r.run(["accounts", "hosting", "enable", "codex", slotKey, ...args]);
+  await r.run(["accounts", "hosting", "disable", "codex", slotKey, ...args]);
+  await r.run(["accounts", "hosting", "run", "codex", slotKey, ...args]);
+  await r.run(["accounts", "hosting", "cancel", "codex", slotKey, ...args]);
+
+  expect(fake.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+    `GET /api/accounts/codex/${encoded}/hosting`,
+    `GET /api/accounts/codex/${encoded}/hosting`,
+    `POST /api/accounts/codex/${encoded}/hosting`,
+    `POST /api/accounts/codex/${encoded}/hosting`,
+    `POST /api/accounts/codex/${encoded}/hosting/run`,
+    `POST /api/accounts/codex/${encoded}/hosting/cancel`,
+  ]);
+  expect(fake.calls[2].body).toEqual({ enabled: true });
+  expect(fake.calls[3].body).toEqual({ enabled: false });
+  expect(fake.calls[4].body).toEqual({});
+  expect(fake.calls[5].body).toEqual({});
+
+  const before = fake.calls.length;
+  await expect(r.run(["accounts", "hosting", "nonsense", "codex", slotKey, ...args])).rejects.toMatchObject({
+    code: "bad_command",
+  });
+  await expect(r.run(["accounts", "hosting", "enable", "codex", ...args])).rejects.toMatchObject({
+    code: "missing_argument",
+  });
+  await expect(r.run(["accounts", "hosting", "get", "codex", slotKey, "extra", ...args])).rejects.toMatchObject({
+    code: "unexpected_arg",
+  });
+  expect(fake.calls).toHaveLength(before);
+
+  const help = usage();
+  expect(help).toContain("accounts hosting get <provider> <key>");
+  expect(help).toContain("accounts hosting enable <provider> <key>");
+  expect(help).toContain("accounts hosting disable <provider> <key>");
+  expect(help).toContain("accounts hosting run <provider> <key>");
+  expect(help).toContain("accounts hosting cancel <provider> <key>");
+});
+
+test("check status, run [--proxy] [--wait] and cancel map to the check routes", async () => {
+  const slotKey = "workbuddy#1";
+  const encoded = encodeURIComponent(slotKey);
+  const path = `/api/accounts/workbuddy/${encoded}/check`;
+  const fake = fakeFetch({
+    [path]: [
+      { job: { provider: "workbuddy", key: slotKey, state: "idle" } },
+      { ok: true, job: { provider: "workbuddy", key: slotKey, state: "checking" }, __status: 202 },
+      { ok: true, job: { provider: "workbuddy", key: slotKey, state: "checking" }, __status: 202 },
+      { job: { provider: "workbuddy", key: slotKey, state: "done" } },
+    ],
+  });
+  const r = runner(fake);
+  const args = ["--token", TOKEN];
+
+  await r.run(["check", "status", "workbuddy", slotKey, "--wait", "2000", ...args]);
+  await r.run(["check", "run", "workbuddy", slotKey, ...args]);
+  await r.run(["check", "run", "workbuddy", slotKey, "--proxy", "p1", "--wait", "3000", ...args]);
+  await r.run(["check", "cancel", "workbuddy", slotKey, ...args]);
+
+  expect(fake.calls.map((call) => `${call.method} ${call.path}`)).toEqual([
+    `GET ${path}?wait=2000`,
+    `POST ${path}`,
+    `POST ${path}`,
+    `GET ${path}?wait=3000`,
+    `POST ${path}/cancel`,
+  ]);
+  expect(fake.calls[1].body).toEqual({});
+  expect(fake.calls[2].body).toEqual({ proxyId: "p1" });
+  expect(fake.calls[4].body).toEqual({});
+
+  await expect(r.run(["check", "run", "workbuddy", slotKey, "--proxy", "", ...args])).rejects.toMatchObject({
+    code: "missing_argument",
+  });
+  await expect(r.run(["check", "run", "workbuddy", slotKey, "extra", ...args])).rejects.toMatchObject({
+    code: "unexpected_arg",
+  });
+
+  const help = usage();
+  expect(help).toContain("check status <provider> <key> [--wait ms]");
+  expect(help).toContain("check run <provider> <key> [--proxy ID] [--wait ms]");
+  expect(help).toContain("check cancel <provider> <key>");
+});
+
+test("signin start forwards --account and --rotate and rejects --rotate without --account", async () => {
+  const fake = fakeFetch({
+    "/api/signin": [
+      { flowId: "f1", __status: 202 },
+      { flow: { flowId: "f1", state: "waiting-login" } },
+      { flowId: "f2", __status: 202 },
+      { flow: { flowId: "f2", state: "waiting-login" } },
+    ],
+  });
+  const r = runner(fake);
+  const args = ["--token", TOKEN];
+
+  await r.run(["signin", "start", "--provider", "workbuddy", "--account", "workbuddy#1", ...args]);
+  expect(fake.calls[0].body).toEqual({
+    provider: "workbuddy",
+    account: { key: "workbuddy#1" },
+  });
+
+  await r.run([
+    "signin",
+    "start",
+    "--provider",
+    "workbuddy",
+    "--account",
+    "workbuddy#1",
+    "--rotate",
+    ...args,
+  ]);
+  expect(fake.calls[2].body).toEqual({
+    provider: "workbuddy",
+    account: { key: "workbuddy#1", rotate: true },
+  });
+
+  await expect(
+    r.run(["signin", "start", "--provider", "workbuddy", "--rotate", ...args]),
+  ).rejects.toMatchObject({ code: "missing_argument" });
+});
+
+test("proxies test-all probes every proxy sequentially, tolerates per-proxy errors, and sets exit code", async () => {
+  const args = ["--token", TOKEN];
+
+  // All pass -> exit 0.
+  const allPass = fakeFetch({
+    "/api/proxies": {
+      proxies: [
+        { id: "p1", name: "One" },
+        { id: "p2", name: "Two" },
+      ],
+    },
+    "/api/proxies/p1/test": { ok: true, result: { ok: true, latency: 20 } },
+    "/api/proxies/p2/test": { ok: true, result: { ok: true, latency: 35 } },
+  });
+  const r1 = runner(allPass);
+  expect(await r1.run(["proxies", "test-all", "--provider", "claude", ...args])).toBe(0);
+  expect(allPass.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+    "GET /api/proxies",
+    "POST /api/proxies/p1/test",
+    "POST /api/proxies/p2/test",
+  ]);
+  expect(allPass.calls[1].body).toEqual({ provider: "claude" });
+  expect(allPass.calls[2].body).toEqual({ provider: "claude" });
+  expect(stdout(r1)).toEqual({
+    total: 2,
+    passed: 2,
+    failed: 0,
+    results: [
+      { id: "p1", name: "One", ok: true, result: { ok: true, latency: 20 } },
+      { id: "p2", name: "Two", ok: true, result: { ok: true, latency: 35 } },
+    ],
+  });
+
+  // One returns ok: false, one throws CliError (404), one passes -> batch completes and returns exit 1.
+  const mixed = fakeFetch({
+    "/api/proxies": {
+      proxies: [
+        { id: "p1", name: "Dead" },
+        { id: "p2", name: "Gone" },
+        { id: "p3", name: "Alive" },
+      ],
+    },
+    "/api/proxies/p1/test": { ok: false, result: { ok: false, errorCode: "timeout" } },
+    "/api/proxies/p2/test": { __status: 404, error: "not_found", message: "Proxy not found." },
+    "/api/proxies/p3/test": { ok: true, result: { ok: true, latency: 15 } },
+  });
+  const r2 = runner(mixed);
+  expect(await r2.run(["proxies", "test-all", ...args])).toBe(1);
+  expect(stdout(r2)).toEqual({
+    total: 3,
+    passed: 1,
+    failed: 2,
+    results: [
+      { id: "p1", name: "Dead", ok: false, result: { ok: false, errorCode: "timeout" } },
+      { id: "p2", name: "Gone", ok: false, error: "not_found", message: "Proxy not found.", status: 404 },
+      { id: "p3", name: "Alive", ok: true, result: { ok: true, latency: 15 } },
+    ],
+  });
+
+  // Empty proxy store -> exit 0.
+  const empty = fakeFetch({ "/api/proxies": { proxies: [] } });
+  const r3 = runner(empty);
+  expect(await r3.run(["proxies", "test-all", ...args])).toBe(0);
+  expect(stdout(r3)).toEqual({ total: 0, passed: 0, failed: 0, results: [] });
+
+  expect(usage()).toContain("proxies test-all [--provider ID]");
+});
