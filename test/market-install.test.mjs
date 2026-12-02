@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  MarketInstallError,
   createMarketInstaller,
   marketPackageSet,
   packageName,
@@ -201,6 +203,198 @@ test("createMarketInstaller refuses second install while one is running", () => 
     });
     installer.start("@magpie-community/opencode-agnes-auth");
     expect(() => installer.start("@magpie-community/opencode-agnes-auth")).toThrow(/already/);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("createMarketInstaller rejects starting package B while package A is running (409 busy)", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "cl-inst-busy-"));
+  try {
+    let running = true;
+    const spawned = [];
+    const installer = createMarketInstaller({
+      dataDir,
+      allowedPackages: () =>
+        new Set([
+          "@magpie-community/opencode-agnes-auth",
+          "@magpie-community/opencode-cursor-auth",
+        ]),
+      isInstalled: () => false,
+      isAlive: () => running,
+      spawn: (_cmd, args) => {
+        spawned.push(args);
+        return { unref: () => {}, pid: 4321 };
+      },
+    });
+    const first = installer.start("@magpie-community/opencode-agnes-auth");
+    expect(first.state).toBe("running");
+
+    let caught = null;
+    try {
+      installer.start("@magpie-community/opencode-cursor-auth");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(MarketInstallError);
+    expect(caught.code).toBe("busy");
+    expect(caught.status).toBe(409);
+    expect(spawned).toHaveLength(1);
+    expect(installer.read().package).toBe("@magpie-community/opencode-agnes-auth");
+
+    // Once package A exits, package B can be started cleanly.
+    running = false;
+    const second = installer.start("@magpie-community/opencode-cursor-auth");
+    expect(second.state).toBe("running");
+    expect(second.package).toBe("@magpie-community/opencode-cursor-auth");
+    expect(spawned).toHaveLength(2);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("real spawn against a nonexistent binary never crashes the process and records a failed state", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "cl-inst-enoent-"));
+  const uncaught = [];
+  const onUncaught = (error) => uncaught.push(error);
+  process.on("uncaughtException", onUncaught);
+  try {
+    const missingCli = join(dataDir, "nonexistent-dir", "magpie-definitely-missing");
+    const installer = createMarketInstaller({
+      dataDir,
+      cli: missingCli,
+      allowedPackages: () => new Set(["@magpie-community/opencode-agnes-auth"]),
+      isInstalled: () => false,
+    });
+
+    installer.start("@magpie-community/opencode-agnes-auth");
+
+    let state = null;
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline) {
+      state = installer.read();
+      if (state && state.state === "failed" && state.reason === "spawn_failed") break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+
+    expect(uncaught).toEqual([]);
+    expect(state).not.toBeNull();
+    expect(state.state).toBe("failed");
+    expect(state.reason).toBe("spawn_failed");
+    expect(state.pid).toBeNull();
+    expect(typeof state.finishedAt).toBe("number");
+    expect(state.finishedAt).toBeGreaterThan(0);
+    expect(state.error).toMatch(/magpie could not be started/i);
+    expect(state.logTail).toMatch(/magpie could not be started/i);
+    expect(readFileSync(installer.logFile, "utf8")).toMatch(/magpie could not be started/i);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("async child spawn error upgrades an immediate exited read and never clobbers a newer run", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "cl-inst-async-err-"));
+  try {
+    let tick = 1000;
+    const children = [];
+    const installer = createMarketInstaller({
+      dataDir,
+      now: () => (tick += 10),
+      allowedPackages: () =>
+        new Set([
+          "@magpie-community/opencode-agnes-auth",
+          "@magpie-community/opencode-cursor-auth",
+        ]),
+      isInstalled: () => false,
+      isAlive: (pid) => pid === 9999,
+      spawn: () => {
+        const child = new EventEmitter();
+        child.unref = () => {};
+        child.pid = children.length === 0 ? undefined : 9999;
+        children.push(child);
+        return child;
+      },
+    });
+
+    installer.start("@magpie-community/opencode-agnes-auth");
+    // Polling before the async error arrives sees pid=null and marks "exited".
+    expect(installer.read()).toMatchObject({ state: "failed", reason: "exited" });
+
+    // When the async ENOENT arrives, the same run upgrades cleanly to spawn_failed.
+    children[0].emit("error", Object.assign(new Error("spawn magpie ENOENT"), { code: "ENOENT" }));
+    expect(installer.read()).toMatchObject({
+      package: "@magpie-community/opencode-agnes-auth",
+      state: "failed",
+      reason: "spawn_failed",
+    });
+
+    // Starting a newer install and receiving a late error from the second child
+    // only affects that run; once done, a late error never clobbers done.
+    installer.start("@magpie-community/opencode-cursor-auth");
+    writeFileSync(
+      installer.stateFile,
+      JSON.stringify({
+        package: "@magpie-community/opencode-cursor-auth",
+        state: "done",
+        startedAt: tick,
+        finishedAt: tick,
+        pid: null,
+      }),
+    );
+    children[1].emit("error", new Error("late error"));
+    expect(installer.read()).toMatchObject({
+      package: "@magpie-community/opencode-cursor-auth",
+      state: "done",
+    });
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("synchronous spawn throw still surfaces MarketInstallError spawn_failed (500)", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "cl-inst-sync-throw-"));
+  try {
+    const installer = createMarketInstaller({
+      dataDir,
+      allowedPackages: () => new Set(["@magpie-community/opencode-agnes-auth"]),
+      isInstalled: () => false,
+      spawn: () => {
+        throw new Error("EACCES");
+      },
+    });
+    let caught = null;
+    try {
+      installer.start("@magpie-community/opencode-agnes-auth");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(MarketInstallError);
+    expect(caught.code).toBe("spawn_failed");
+    expect(caught.status).toBe(500);
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("createMarketInstaller ignores boolean MAGPIE_CLI=1 when resolving default cli", () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "cl-inst-cli-flag-"));
+  try {
+    const cmds = [];
+    const installer = createMarketInstaller({
+      env: { MAGPIE_CLI: "1" },
+      dataDir,
+      allowedPackages: () => new Set(["@magpie-community/opencode-agnes-auth"]),
+      isInstalled: () => false,
+      spawn: (cmd) => {
+        cmds.push(cmd);
+        return { unref: () => {}, pid: 4321 };
+      },
+    });
+    installer.start("@magpie-community/opencode-agnes-auth");
+    expect(cmds).toHaveLength(1);
+    expect(cmds[0]).not.toBe("1");
+    expect(cmds[0]).toMatch(/magpie(\.(?:com|exe))?$/i);
   } finally {
     rmSync(dataDir, { recursive: true, force: true });
   }
