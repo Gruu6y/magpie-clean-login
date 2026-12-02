@@ -24,6 +24,17 @@ on:
       - lib/account-identity.mjs
       - ui/embed-gate.js
       - lib/server.mjs
+      - lib/impit-native.mjs
+      - lib/account-browser.mjs
+      - lib/signin-flow.mjs
+      - lib/signin-egress.mjs
+      - lib/signin-writeback.mjs
+      - lib/renew-hosting.mjs
+      - lib/local-proxy-bridge.mjs
+      - lib/native-signin.mjs
+      - lib/magpie-cli.mjs
+      - package.json
+      - bun.lock
 
 permissions:
   contents: read

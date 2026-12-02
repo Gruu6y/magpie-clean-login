@@ -3,7 +3,8 @@
 // key-only reader); they never read or write the real `~/.config/magpie` and
 // never touch a network.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { mkdir, mkdtemp, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -423,4 +424,104 @@ test("the returned entry never carries a credential", async () => {
 
 test("chooseAccountKey is importable and returns the bare key when free", () => {
   expect(chooseAccountKey("workbuddy", { refresh: "r", accountId: "me" }, {}, {})).toBe("workbuddy");
+});
+
+test("concurrent writeBack calls via client.auth.set serialize on plugin-auth.json without clobbering", async () => {
+  const dir = await tempDir();
+  const authPath = join(dir, "plugin-auth.json");
+  const env = { MAGPIE_CONFIG_DIR: dir };
+
+  const client = {
+    auth: {
+      set: async ({ path, body }) => {
+        // Delay slightly to widen the window that without withKeyedLock causes both
+        // concurrent writeBack calls to read {} and overwrite the bare key.
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        let current = {};
+        if (existsSync(authPath)) {
+          current = JSON.parse(readFileSync(authPath, "utf8"));
+        }
+        current[path.id] = body;
+        await writeFile(authPath, JSON.stringify(current, null, 2));
+      },
+    },
+  };
+
+  const [first, second] = await Promise.all([
+    writeBack({
+      provider: "workbuddy",
+      result: { provider: "workbuddy", refresh: "r1", access: "a1", expires: 1, accountId: "alice" },
+      client,
+      opts: { env, random: fixedRandom },
+    }),
+    writeBack({
+      provider: "workbuddy",
+      result: { provider: "workbuddy", refresh: "r2", access: "a2", expires: 2, accountId: "bob" },
+      client,
+      opts: { env, random: fixedRandom },
+    }),
+  ]);
+
+  expect(first.ok).toBe(true);
+  expect(second.ok).toBe(true);
+  expect(first.key).toBe("workbuddy");
+  expect(second.key).toBe("workbuddy#" + fixedSuffix);
+
+  const stored = JSON.parse(readFileSync(authPath, "utf8"));
+  expect(Object.keys(stored).sort()).toEqual(["workbuddy", "workbuddy#" + fixedSuffix]);
+  expect(stored.workbuddy.accountId).toBe("alice");
+  expect(stored["workbuddy#" + fixedSuffix].accountId).toBe("bob");
+});
+
+test("concurrent direct writeBack calls serialize with atomic rename retries and leave no .tmp files", async () => {
+  const dir = await tempDir();
+  const authPath = join(dir, "plugin-auth.json");
+  const env = { MAGPIE_CONFIG_DIR: dir };
+
+  let renameAttempts = 0;
+  const fsOps = {
+    mkdir,
+    open,
+    readFile,
+    rename: async (src, dst) => {
+      renameAttempts += 1;
+      if (renameAttempts === 1) {
+        throw Object.assign(new Error("transient lock"), { code: "EBUSY" });
+      }
+      return rename(src, dst);
+    },
+    unlink,
+  };
+
+  const [first, second] = await Promise.all([
+    writeBack({
+      provider: "workbuddy",
+      result: { provider: "workbuddy", refresh: "r1", access: "a1", expires: 1, accountId: "alice" },
+      opts: { env, directFile: true, random: fixedRandom, fsOps },
+    }),
+    writeBack({
+      provider: "workbuddy",
+      result: { provider: "workbuddy", refresh: "r2", access: "a2", expires: 2, accountId: "bob" },
+      opts: { env, directFile: true, random: fixedRandom, fsOps },
+    }),
+  ]);
+
+  expect(first.ok).toBe(true);
+  expect(second.ok).toBe(true);
+  expect(renameAttempts).toBeGreaterThanOrEqual(3);
+  expect(readdirSync(dir)).toEqual(["plugin-auth.json"]);
+
+  const stored = JSON.parse(readFileSync(authPath, "utf8"));
+  expect(stored.workbuddy.accountId).toBe("alice");
+  expect(stored["workbuddy#" + fixedSuffix].accountId).toBe("bob");
+
+  // Refuses to overwrite a corrupt plugin-auth.json on disk.
+  await writeFile(authPath, "{ corrupt");
+  const refused = await writeBack({
+    provider: "workbuddy",
+    result: { provider: "workbuddy", refresh: "r3", access: "a3", expires: 3, accountId: "carol" },
+    opts: { env, directFile: true },
+  });
+  expect(refused.ok).toBe(false);
+  expect(readFileSync(authPath, "utf8")).toBe("{ corrupt");
 });

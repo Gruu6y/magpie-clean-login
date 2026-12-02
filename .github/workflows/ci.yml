@@ -49,3 +49,16 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: bun scripts/check-version-bump.mjs --base "$BASE_REF" --event "$GITHUB_EVENT_NAME"
+
+  node-cli-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+      - name: Smoke-check Node CLI entry without dependencies
+        run: |
+          node bin/clean-login.mjs --version
+          node bin/clean-login.mjs --version --json
+          node bin/clean-login.mjs help > /dev/null

@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 import {
   NON_SUBSCRIPTION_PROVIDER_IDS,
   partitionProviders,
@@ -151,7 +152,10 @@ test("the page renders the main list and one collapsed catalog", () => {
 
 test("the region is named in all four languages", () => {
   for (const key of ["providersMoreTitle", "providersMoreHint"]) {
-    expect((app.match(new RegExp(`${key}:`, "g")) || []).length).toBe(4);
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key]).toBe("string");
+      expect(messages[lang][key].length).toBeGreaterThan(0);
+    }
   }
   expect(app).toContain('byId("providers-more-title").textContent = text.providersMoreTitle');
   expect(app).toContain('byId("providers-more-hint").textContent = text.providersMoreHint');

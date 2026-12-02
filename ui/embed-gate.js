@@ -41,21 +41,52 @@ function trustedAncestor(entry, pageOrigin) {
   return typeof pageOrigin === "string" && pageOrigin !== "null" && u.origin === pageOrigin;
 }
 
-export function embedAllowed({ top, self, origin, ancestorOrigins, pageOrigin } = {}) {
+function isHttpUrl(entry) {
+  return typeof entry === "string" && /^https?:/i.test(entry.trim());
+}
+
+export function hasBootProof(hash) {
+  try {
+    return new URLSearchParams(String(hash || "").replace(/^#/, "")).get("boot") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function embedAllowed({
+  top,
+  self,
+  origin,
+  ancestorOrigins,
+  pageOrigin,
+  hash,
+  referrer,
+  userAgent,
+} = {}) {
   try {
     // A real top-level document was opened directly. magpie never does that.
     if (top === self) return false;
     // A framed page that kept its own http(s) origin is framed WITHOUT the
     // sandbox; its parent could read the token right out of the DOM.
     if (typeof origin === "string" && origin !== "null") return false;
+    // If an http(s) referrer is present, its origin must be trusted on ALL
+    // browsers (prevents cross-origin clickjacking even when ancestorOrigins
+    // is unavailable or alongside other signals).
+    const hasHttpReferrer = isHttpUrl(referrer);
+    if (hasHttpReferrer && !trustedAncestor(referrer, pageOrigin)) return false;
     // Chromium reports the embedding chain even from an opaque origin. Every
     // http(s) entry must be a trusted host or our own origin; a foreign
     // http(s) ancestor anywhere in the chain refuses the render.
     const chain = ancestorOrigins;
-    if (chain && chain.length > 0) {
+    const hasChain = Boolean(chain && chain.length > 0);
+    if (hasChain) {
       for (let i = 0; i < chain.length; i += 1) {
         if (!trustedAncestor(chain[i], pageOrigin)) return false;
       }
+    } else if (typeof userAgent === "string" && /\bFirefox\/\d/i.test(userAgent)) {
+      // Firefox does not expose location.ancestorOrigins; require either a
+      // trusted http(s) referrer or the launcher's boot=1 hash proof.
+      if (!hasHttpReferrer && !hasBootProof(hash)) return false;
     }
     return true;
   } catch {

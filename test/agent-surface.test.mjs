@@ -172,6 +172,7 @@ test("compactProvider drops all prose and keeps only actionable fields", () => {
       "methods",
       "name",
       "nativeSignIn",
+      "pluginPackage",
       "presence",
       "signInMode",
       "signInProvider",
@@ -187,6 +188,7 @@ test("compactProvider drops all prose and keeps only actionable fields", () => {
     canSignIn: true,
     nativeSignIn: false,
     signInProvider: "@magpie/workbuddy",
+    pluginPackage: "@magpie/workbuddy",
     methods: [
       {
         label: "WorkBuddy (browser)",
@@ -377,6 +379,8 @@ test("agentDigest assembles counts, job states and the command catalog", () => {
     score: "idle",
     check: "idle",
     environment: "idle",
+    marketInstall: "idle",
+    renewHosting: "idle",
   });
   expect(digest.state.providers).toHaveLength(2);
   expect(digest.state.proxies).toHaveLength(1);
@@ -451,4 +455,113 @@ test("AGENT_COMMANDS advertises accounts browser subcommands", () => {
     command: "accounts browser close",
     http: "DELETE /api/accounts/:provider/:key/browser",
   });
+});
+
+test("waitForSettled clears pending timeout immediately when AbortSignal aborts", async () => {
+  const preAborted = new AbortController();
+  preAborted.abort();
+  let preReads = 0;
+  const preResult = await waitForSettled({
+    read: () => {
+      preReads += 1;
+      return { state: "waiting" };
+    },
+    settled: isSettledNativeSignIn,
+    waitMs: 10_000,
+    signal: preAborted.signal,
+  });
+  expect(preResult).toEqual({ state: "waiting" });
+  expect(preReads).toBe(1);
+
+  const ac = new AbortController();
+  let reads = 0;
+  const startedAt = Date.now();
+  const waitPromise = waitForSettled({
+    read: () => {
+      reads += 1;
+      return { state: "waiting" };
+    },
+    settled: isSettledNativeSignIn,
+    waitMs: 30_000,
+    intervalMs: 10_000,
+    signal: ac.signal,
+  });
+  setTimeout(() => ac.abort(), 30);
+  const res = await waitPromise;
+  const elapsed = Date.now() - startedAt;
+  expect(res).toEqual({ state: "waiting" });
+  expect(reads).toBe(1);
+  expect(elapsed).toBeLessThan(1000);
+});
+
+test("AGENT_COMMANDS advertises native start --proxy, --account and --rotate", () => {
+  const nativeStart = AGENT_COMMANDS.find((entry) => entry.command === "native start");
+  expect(nativeStart).toMatchObject({
+    command: "native start",
+    http: "POST /api/native-signin",
+  });
+  expect(nativeStart.args).toContain("--proxy");
+  expect(nativeStart.args).toContain("--account");
+  expect(nativeStart.args).toContain("--rotate");
+});
+
+test("compactProvider exposes pluginPackage null when absent and agentDigest forwards marketInstall and renewHosting", () => {
+  expect(compactProvider({ id: "claude", presence: "catalog", pluginPackage: "@magpie/claude" }).pluginPackage).toBe(
+    "@magpie/claude",
+  );
+  expect(compactProvider({ id: "codex" }).pluginPackage).toBeNull();
+
+  const digest = agentDigest({
+    version: "0.1.40",
+    port: 3492,
+    jobs: { marketInstall: "running", renewHosting: "running" },
+  });
+  expect(digest.state.jobs.marketInstall).toBe("running");
+  expect(digest.state.jobs.renewHosting).toBe("running");
+});
+
+test("AGENT_COMMANDS covers parity subcommands across proxies, accounts, signin, check and utilities", () => {
+  const names = new Set(AGENT_COMMANDS.map((entry) => entry.command));
+  for (const expected of [
+    "proxies add",
+    "proxies update",
+    "proxies delete",
+    "proxies targets",
+    "proxies test-all",
+    "accounts import plan",
+    "accounts import run",
+    "accounts delete",
+    "accounts note",
+    "accounts exit",
+    "accounts prune",
+    "accounts browser",
+    "accounts browser open",
+    "accounts browser close",
+    "accounts hosting",
+    "accounts hosting get",
+    "accounts hosting enable",
+    "accounts hosting disable",
+    "accounts hosting run",
+    "accounts hosting cancel",
+    "assets",
+    "assets add",
+    "assets get",
+    "assets update",
+    "assets delete",
+    "signin start",
+    "score cancel",
+    "env cancel",
+    "check",
+    "check run",
+    "check cancel",
+    "market status",
+    "market install",
+    "report",
+    "version",
+  ]) {
+    expect(names.has(expected)).toBe(true);
+  }
+  const signinStart = AGENT_COMMANDS.find((entry) => entry.command === "signin start");
+  expect(signinStart.args).toContain("--account");
+  expect(signinStart.args).toContain("--rotate");
 });

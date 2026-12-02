@@ -7,6 +7,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 import { filterProviders, providerMatchesQuery, providerSearchText } from "../ui/provider-state.js";
 
 const root = join(import.meta.dir, "..");
@@ -154,8 +155,10 @@ test("every language carries the search wording", () => {
     "providersNoMatchTitle",
     "providersNoMatchCopy",
   ]) {
-    const hits = app.split(`${key}:`).length - 1;
-    expect({ key, hits }).toEqual({ key, hits: 4 });
+    for (const lang of LOCALES) {
+      expect(typeof messages[lang][key], `${lang}.${key}`).toBe("string");
+      expect(messages[lang][key].length, `${lang}.${key}`).toBeGreaterThan(0);
+    }
   }
   expect(app).toContain('byId("providers-search").placeholder = text.providersSearchPlaceholder;');
   expect(app).toContain('byId("providers-search-label").textContent = text.providersSearchLabel;');

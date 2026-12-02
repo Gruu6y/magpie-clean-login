@@ -29,9 +29,9 @@ If you only use one account, magpie alone is enough. If you maintain several acc
 | **npm package / repo** | `@gruu6y/page-clean-login` · [GitHub](https://github.com/Gruu6y/magpie-clean-login) |
 | **Install (humans)** | magpie → **Plugins** → **Discover** → **Unofficial** → install **Clean Login** |
 | **Platforms** | **Windows x64** · **macOS (Apple Silicon fully verified / Intel best-effort)** · **Linux x64 / arm64** |
-| **Runtime & browser** | Bun **≥ 1.4.2**; built-in one-time slim Camoufox (`158.0.1-beta.41`, 153–176 MB, sha256-verified) |
-| **Core pages** | **Providers** · **Proxy IPs** · **Accounts** · **Guide** (4 languages, live-synced to magpie light/dark theme) |
-| **Agent one-step entry** | Default loopback service `http://127.0.0.1:3492`; run `clean-login agent` or `GET /api/agent` (with `x-clean-login-token`) for a compact JSON snapshot; async endpoints support `--wait` / `?wait=<ms>` without polling loops |
+| **Runtime & browser** | Bun **≥ 1.4.2** (CLI alone works on Node **≥ 20** or Bun **≥ 1.4.2**); built-in one-time slim Camoufox (`158.0.1-beta.41`, 153–176 MB, sha256-verified) + `fpgen` model (~**1.56 MB** download, ~**213 MB** unpacked) |
+| **Core pages** | **Providers** · **Proxy IPs** · **Accounts** · **Assets** · **Guide** (4 languages, live-synced to magpie light/dark theme, `keepAlive` enabled with visibility-aware polling pause) |
+| **Agent one-step entry** | Dynamic port discovery via `<dataDir>/service.json` (fallback `http://127.0.0.1:3492`); run `clean-login agent` or `GET /api/agent` (with `x-clean-login-token`, plus `x-clean-login-client: 1` on state-changing routes) for a compact JSON snapshot; async endpoints support `--wait` / `?wait=<ms>` without polling loops |
 | **Hard boundary** | One account, one pinned fingerprint, one exit — **bypasses no verification, registers no accounts, zero telemetry** |
 
 <a id="contents"></a>
@@ -82,7 +82,7 @@ With one account, that is fine. **With the second account, linking risk starts p
 Clean Login fills that exact gap:
 
 1. **One account is one machine.** Each account has its own `identity.json` and persistent browser profile; signing out never discards that identity. When you genuinely want an account to become a brand-new machine, click **Renew fingerprint**.
-2. **The exit you pick is the exit that is used.** HTTP/HTTPS proxies carry both the isolated Camoufox browser and the plugin's own `authorize()` / `callback()` requests; choosing "direct" forces direct traffic and never silently falls back to magpie's global proxy. After sign-in, the exit automatically syncs to `accountProxies` in magpie's `providers.json` with hot reload (no magpie restart needed).
+2. **The exit you pick is the exit that is used.** HTTP, HTTPS, and SOCKS5 proxies all carry both the isolated Camoufox browser and the plugin's own `authorize()` / `callback()` / hosted-renewal requests (SOCKS5 uses a local `127.0.0.1` HTTP-to-SOCKS5 proxy bridge started on demand, supporting both unauthenticated and authenticated SOCKS5); choosing "direct" forces direct traffic and never silently falls back to magpie's global proxy. After sign-in, the exit automatically syncs to `accountProxies` in magpie's `providers.json` with hot reload (no magpie restart needed).
 3. **Follows your installed providers automatically.** Scans installed magpie provider plugins and magpie's market catalog — no manual list to maintain.
 
 > **Clear boundary:** One account, one fingerprint, one exit. How a provider enforces its policies is still up to the provider — **this plugin bypasses no verification and does not register accounts for you.**
@@ -95,8 +95,8 @@ Clean Login fills that exact gap:
 | --- | --- |
 | Host | [magpie](https://usemagpie.ai) with the Plugins panel |
 | OS | **Windows x64 · macOS (Apple Silicon / Intel) · Linux x64 / arm64** |
-| Runtime | Bun **≥ 1.4.2** (the bundled CLI alone runs on Node 18+ or Bun) |
-| Disk space | **153–176 MB** download depending on platform; ~**1 GB** free space during initial setup (extracted browser + ~213 MB `fpgen` model + 256 MB safety margin), once |
+| Runtime | Bun **≥ 1.4.2** (the bundled CLI alone runs on Node **≥ 20** or Bun **≥ 1.4.2**) |
+| Disk space | **153–176 MB** browser download depending on platform + **~1.56 MB** `fpgen` model archive; ~**1 GB** free space during initial setup (extracted browser + **~213 MB** unpacked `fpgen` model + 256 MB safety margin), once |
 | Network | Only for actions you explicitly trigger: proxy tests, trust-score & identity checks, login browser download, and provider sign-ins |
 
 Measured slim Camoufox (`158.0.1-beta.41`, verified against a pinned sha256 before extraction) sizes per platform:
@@ -109,7 +109,7 @@ Measured slim Camoufox (`158.0.1-beta.41`, verified against a pinned sha256 befo
 | **Linux x64** (`linux:x64`) | ~159 MB | ~395 MB | Fully verified |
 | **Linux arm64** (`linux:arm64`) | ~153 MB | ~371 MB | Fully verified |
 
-> **macOS slim archive note:** The slim build removes ~2.1 GB of bundled extra fonts under `Camoufox.app/Contents/Resources/fonts/` from the upstream zip while keeping the stock sentinel/system fonts. Upstream macOS builds are unsigned and the plugin does not notarize them; Gatekeeper does not block downloads without quarantine attributes. See [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs) for the build script and the release's `inventory.json` for checksum provenance. Other architectures are not supported yet — open an [issue](https://github.com/Gruu6y/magpie-clean-login/issues) if you need one.
+> **macOS slim archive note:** The slim build removes ~2.1 GB of bundled extra fonts under `Camoufox.app/Contents/Resources/fonts/` from the upstream zip while keeping the stock sentinel/system fonts. Because stripping fonts invalidates `_CodeSignature/CodeResources`, the macOS slim `Camoufox.app` is ad-hoc re-signed (`codesign --force --deep --sign -`) and strictly verified (`codesign --verify --deep --strict`), without Apple notarization; Gatekeeper does not block downloads without quarantine attributes. See [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs) for the build script and the release's `inventory.json` for checksum provenance. Other architectures are not supported yet — open an [issue](https://github.com/Gruu6y/magpie-clean-login/issues) if you need one.
 
 <a id="install"></a>
 
@@ -137,7 +137,7 @@ Four steps take about 5 minutes (mostly waiting for the one-time browser downloa
 
 Open the **Providers** tab and click **Prepare browser** in the top **Login browser setup** card:
 
-- Downloads the platform-matched slim Camoufox (**153–176 MB**, sha256-verified) and the `fpgen` fingerprint model (~1.56 MB) into the plugin's own cache directory, leaving your everyday browser untouched.
+- Downloads the platform-matched slim Camoufox (**153–176 MB**, sha256-verified) and the `fpgen` fingerprint model (downloads **~1.56 MB**, unpacks to **~213 MB** on disk), along with pre-provisioned GeoIP MMDB data, into the plugin's own cache directory, leaving your everyday browser untouched.
 - Done when the badge turns **Ready**; you can cancel mid-way or retry on failure.
 
 ### Step 2: add and test proxy exits
@@ -162,10 +162,10 @@ Return to **Providers**, filter by search or category (**All / Signable / Has ac
 
 1. **Choose an exit:** The dropdown shows measured latencies and sorts exits **not yet used with this provider** first.
 2. **Choose method / fill fields:** If the provider exposes multiple sign-in methods (web login, team edition, desktop session reuse, paste key) or requires inputs (phone number, site URL, API key), fill them in and click **Start sign-in**.
-3. **Complete sign-in:** Browser flows open an isolated window and finish automatically once done (closing the window cancels); one-time verification code flows prompt for the code right in the dialog.
+3. **Complete sign-in:** Browser flows open an isolated window and finish automatically once done (closing the window cancels); one-time verification code flows prompt for the code right in the dialog. Built-in native sign-in (`codex` / `copilot` / `gemini`) also opens inside the isolated Camoufox browser with the chosen proxy and pinned/rotatable identity, displays `userCode`, and auto-captures the callback.
 4. Once complete, the credential lands in magpie and the account's exit automatically syncs to magpie's `providers.json` with hot reload.
 
-> No **Add account** button on a card? The card explains why — usually the catalog plugin is not installed in magpie yet (install it from the card or via `market install`), or the plugin does not expose a drivable sign-in flow.
+> No **Add account** button on a card? The card explains why — usually the catalog plugin is not installed in magpie yet (the card guides you to install it directly or via `market install`), or the plugin does not expose a drivable sign-in flow.
 
 ### Step 4: verify identity cleanliness on the Accounts tab
 
@@ -173,7 +173,7 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 
 ![Accounts page: filter by provider, A/B/C/D verdict legend, pinned fingerprints, and last sign-in exits](assets/screenshot-accounts-en.png)
 
-- **Identity check:** Click **Check** → **Start check** on a row. Clean Login opens `who.1ms.dog` inside that account's pinned fingerprint and exit, returning **A Clean · ready to use / B Usable · some traces / C Change the exit / D Do not use this exit**. On C or D, switch to a cleaner exit and sign in again.
+- **Identity check:** Click **Check** → **Start check** on a row. Clean Login opens `who.1ms.dog` inside that account's pinned fingerprint and exit, returning grades **`A`–`F`** (including **A Clean · ready to use / B Usable · some traces / C Change the exit / D Do not use this exit**, plus lower grades `E`/`F`). On `C`–`F`, switch to a cleaner exit and sign in again.
 - **Normal re-login vs. Renew fingerprint:** An ordinary sign-in again **reuses the old fingerprint**. Only clicking **Renew fingerprint** draws a new fingerprint and removes the old browser profile (and only after preflight checks and browser launch readiness succeed, so failures never corrupt the old profile); the account and credentials stay intact.
 
 > **Disclaimer:** `who.1ms.dog` is a third-party second opinion — **it is not a provider risk-control verdict and not a fingerprint score built by this plugin.**
@@ -186,7 +186,8 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 | --- | --- |
 | **Providers** | Lists installed provider plugins and magpie's market catalog; supports search and category filters (All / Signable / Has accounts / Catalog), one-time login browser setup, specialized provider risk notices, and one-click **Report a problem** (assembles a scrubbed, credential-free GitHub Issue draft locally). |
 | **Proxy IPs** | Manages HTTP / HTTPS / SOCKS5 exits; supports single add & **Bulk import** (up to 200/batch with auto-dedup), row **Test** & **Test all**, provider-targeted latency probes, Claude trust score (`ip.net.coffee/claude`, 0–100), and combined filters by region, latency range, search, status (Available / Failed / Untested), usage (In use / Unused), and sorting. |
-| **Accounts** | Displays each account's pinned fingerprint, expiry countdown, sign-in/effective exit, and check history; supports **Import** of existing magpie accounts (covering both `plugin-auth.json` and `logins.json`, with shared plan/run logic); filter by provider (including searchable **More providers**), status (Signed in / Signed out / Renewal paused / Expiring soon), search, and sort; supports per-account exit overrides (inherit / direct / custom), notes, `who.1ms.dog` checks, **Renew hosting**, and **Renew fingerprint**. |
+| **Accounts** | Displays each account's pinned fingerprint, expiry countdown, sign-in/effective exit, linked assets, and check history; supports **Import** of existing magpie accounts (covering both `plugin-auth.json` and `logins.json`, with shared plan/run logic); filter by provider (including searchable **More providers**), status (Signed in / Signed out / Renewal paused / Expiring soon), search, and sort; supports per-account exit overrides (inherit / direct / custom), notes, `who.1ms.dog` checks (grades `A`–`F`), **Open isolated browser**, **Renew hosting**, and **Renew fingerprint**. |
+| **Assets** | Registers and manages local mailboxes, phone numbers, and IDs: supports **Google Mail** (`google-mail`), **Microsoft Mail** (`microsoft-mail`), **CN Phone** (`cn-phone`, normalizing `+86`/`0086`/hyphens/spaces to bare 11 digits), and **Apple ID** (`apple-id`, supporting email or phone/E.164 format); enforces normalized `(type, account)` deduplication; automatically quarantines invalid JSON on load to a `.corrupt` backup (`assets.json.corrupt.*`); and links matching assets onto **Accounts** rows. |
 | **Guide** | Built-in 11-section first-time manual written natively in English, 简体中文, 繁體中文, and 日本語; static in-page guide with zero network calls. |
 
 ![Guide page: the first section of the 11-part built-in manual explaining why Clean Login exists](assets/screenshot-guide-en.png)
@@ -199,10 +200,11 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 
 ### Sign-in & anti-linking hardening
 
-- **Consistent two-leg egress:** HTTP/HTTPS proxies carry both the Camoufox browser and the plugin's own `authorize()` / `callback()` HTTP requests; "direct" explicitly bypasses magpie's global proxy. **SOCKS5 proxies carry the browser window only** (due to Bun `fetch` proxy protocol limits) — the UI and status show an explicit non-fatal notice; use an HTTP/HTTPS proxy when both legs must share the exact same exit.
+- **Consistent two-leg egress (including end-to-end SOCKS5):** HTTP, HTTPS, and SOCKS5 proxies all carry both the Camoufox browser and the plugin's own `authorize()` / `callback()` / hosted-renewal HTTP requests; "direct" explicitly bypasses magpie's global proxy. In v0.3.0, Clean Login starts a local HTTP-to-SOCKS5 proxy bridge on `127.0.0.1` on demand so **both unauthenticated and authenticated SOCKS5 proxies** carry the isolated browser and plugin requests end-to-end.
+- **Per-account deterministic hardware fingerprint & geo isolation:** Each account gets deterministic Canvas noise (`canvas_noise`) and a pinned WebGL GPU config (`webgl_config`); browser setup pre-provisions the GeoIP MMDB database and locks `permissions.default.geo = 0` in profile prefs so geolocation permission prompts never trigger.
 - **Automatic per-account exit sync to magpie:** After sign-in, Clean Login updates `providers[].accountProxies` in magpie's `providers.json`, which magpie hot-reloads without restarting. Switching back to direct clears stale proxy bindings to `"direct"`; editing proxy connection details or passwords automatically re-syncs bound accounts; deleting an account cleans up its exit override and hosting policy; startup backfill only fills missing entries without overwriting manual edits in magpie.
 - **Safe fingerprint rotation:** **Renew fingerprint** rotates and deletes the old profile only after plugin loading, input validation, `authorize()`, and browser executable checks all pass — preflight failures never destroy the existing identity.
-- **Multi-flow sign-in support:** Supports OAuth browser flows, device codes, SMS/email one-time codes (with timeout cleanup and profile protection while waiting), multi-method selection, and magpie built-in native sign-ins (automatically capturing printed OAuth URLs).
+- **Multi-flow & native sign-in support:** Supports OAuth browser flows, device codes, SMS/email one-time codes (with timeout cleanup and profile protection while waiting), multi-method selection, and magpie built-in native sign-ins (`codex` / `copilot` / `gemini`) inside the isolated Camoufox browser with the selected proxy, pinned/rotatable identity, `userCode` display, and callback auto-capture (while uninstalled market providers guide you to install first).
 - **Scrubbed issue reporting:** **Report a problem** builds a credential-free, allowlisted GitHub Issue body locally for full preview before opening GitHub (see [docs/reporting.md](docs/reporting.md)).
 
 ### Renew hosting (off by default, opt-in per account)
@@ -220,12 +222,13 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 
 - **Offline brand icons:** Ships the magpie provider icon set locally (`assets/icons/`, indexed in `assets/icons/index.json`, attributions in `assets/icons/NOTICES.md`), tinted automatically for light/dark themes with zero network requests.
 - **4 languages & live theme sync:** Native English, 简体中文, 繁體中文, and 日本語 — language and theme sync live with magpie.
+- **Keep-alive & visibility-aware polling:** Declares `magpie.page.keepAlive: true` in `package.json` to preserve page state across tab switches, and listens to `window.magpie?.onVisibility` and `visibilitychange` to pause background polling when hidden.
 
 <a id="cli"></a>
 
 ## Agent & command-line interface (CLI / HTTP API)
 
-**Prefer automation over clicking?** Clean Login ships a zero-dependency CLI client and a compact HTTP API built for AI agents and scripts. The CLI only requires global `fetch` (Bun or Node 18+), starts in milliseconds, and never loads Camoufox modules.
+**Prefer automation over clicking?** Clean Login ships a zero-dependency CLI client and a compact HTTP API built for AI agents and scripts. The CLI only requires global `fetch` (Node **≥ 20** or Bun **≥ 1.4.2**), starts in milliseconds, and never loads Camoufox modules.
 
 ### 3-step Agent quickstart
 
@@ -233,76 +236,89 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
    - Installed via magpie (recommended): `bun ~/.config/magpie/plugins/node_modules/@gruu6y/page-clean-login/bin/clean-login.mjs <cmd>` (or `node`)
    - Inside this repository: `bun bin/clean-login.mjs <cmd>`
    - If installed globally from npm: `clean-login <cmd>`
-2. **Fetch full state in one call:** Run `agent` (`GET /api/agent`) to retrieve version, port, command catalog, browser readiness, active jobs, provider cards, proxy list (passwords omitted), account list, and recovery notices (`recovered`) in compact JSON without 4-language UI strings.
+2. **Fetch full state in one call:** Run `agent` (`GET /api/agent`) to retrieve version, port, command catalog, browser readiness, active jobs, provider cards, proxy list (passwords omitted), account list, assets, and recovery notices (`recovered`) in compact JSON without 4-language UI strings.
 3. **Skip polling loops with `--wait` / `?wait=<ms>`:** Every async job supports blocking until settled or waiting for caller input (`waiting-code` / `paste-required`). Bare CLI `--wait` defaults to `60000` ms; HTTP `?wait=<ms>` is capped at `120000` ms by the server.
 
 ### Connection, auth, and output contract
 
-- **Default URL:** `http://127.0.0.1:3492` (override via `--port` / `--url` or `CLEAN_LOGIN_PORT` / `CLEAN_LOGIN_URL`).
-- **Automatic loopback auth:** Against localhost, the CLI reads the per-process token from `<meta name="clean-login-token">` on `/` and sends `x-clean-login-token`, **never printing the token**. Against non-loopback remotes (e.g., `magpie web`), auto-fetch is refused and you must pass `--token <HEX>` explicitly.
+- **Dynamic port discovery:** Discovers the active listening port from `<dataDir>/service.json` automatically (falling back to `http://127.0.0.1:3492`; override via `--port` / `--url` or `CLEAN_LOGIN_PORT` / `CLEAN_LOGIN_URL`).
+- **Automatic loopback auth & anti-CSRF header:** Against localhost, the CLI reads the per-process token from `<meta name="clean-login-token">` on `/` and sends `x-clean-login-token`, plus `x-clean-login-client: 1` on state-changing requests, **never printing the token**. Against non-loopback remotes (e.g., `magpie web`), auto-fetch is refused and you must pass `--token <HEX>` explicitly.
 - **Machine-readable output:** Success prints valid JSON to stdout (`--raw` for compact single-line JSON) with exit code `0`; errors print single-line JSON `{"error":"...","status":...,"message":"..."}` to stderr with exit code `1` (note: `proxy test` also exits `1` when `ok: false`).
-- **Account argument shape:** Per-account commands (`accounts exit` / `note` / `delete`, `check`) take `<provider> <key>` as **two separate positional arguments** (the CLI URL-encodes them so `#` inside keys is preserved). Only `accounts import run --only <provider>#<recordId>` uses the single composite spelling (repeatable).
+- **Account argument shape:** Per-account commands (`accounts exit` / `note` / `delete` / `browser` / `hosting`, `check`) take `<provider> <key>` as **two separate positional arguments** (the CLI URL-encodes them so `#` inside keys is preserved). Only `accounts import run --only <provider>#<recordId>` uses the single composite spelling (repeatable).
 
 ### Complete CLI command reference
 
 | Group | Command | Description |
 | --- | --- | --- |
-| **Overview & health** | `agent` / `status` / `providers` | Compact service snapshot (`GET /api/agent`) / health check / provider cards |
+| **Overview & version** | `agent` / `status` / `providers` / `version [--json]` | Compact service snapshot (`GET /api/agent`) / health check / provider cards / package version |
 | **Proxy management** | `proxies` | List all proxies (passwords omitted, exposes `hasPassword` only) |
 | | `proxies add <name> <type> <host> <port> [--user U] [--pass P]` | Add a proxy (`http\|https\|socks5`; port is positional to avoid clashing with server `--port`) |
 | | `proxies import [--file PATH \| <text>] [--type T] [--prefix P]` | Bulk-import proxies from text or UTF-8 file with automatic dedup |
 | | `proxies update <proxyId> [--name N] [--type T] [--host H] [--exit-port P] [--user U] [--pass P] [--clear-password]` | Update a proxy (connection edits clear stale probes & re-sync bound accounts; use `--exit-port`) |
 | | `proxies delete <proxyId>` / `proxies targets` | Delete a proxy / list provider latency probe targets |
-| **Proxy probes** | `proxy test <proxyId> [--provider ID]` | Probe proxy reachability (optionally targeting a provider's API host) |
+| **Proxy probes** | `proxy test <proxyId> [--provider ID]` / `proxies test-all [--provider ID]` | Probe one proxy or all stored proxies (optionally targeting a provider's API host) |
 | | `proxy score <proxyId> [--wait ms]` / `score status [--wait ms]` / `score cancel` | Start, inspect, or cancel Claude trust scoring |
 | **Account management** | `accounts` | List known accounts and sign-in states |
 | | `accounts import plan` / `accounts import run [--only <provider>#<recordId>]...` | Preview or run import of existing magpie accounts (plan & run share one implementation) |
 | | `accounts exit <provider> <key> [--mode inherit\|direct\|custom] [--proxy ID]` | Inspect or update an account's effective exit |
 | | `accounts note <provider> <key> <text>` / `accounts delete <provider> <key>` | Set note / remove a signed-out account |
-| | `accounts prune` / `accounts hosting` | Prune orphan directories without credentials / inspect renew-hosting policies & active run |
-| **Sign-in flows** | `signin start --provider ID [--proxy ID] [--method LABEL] [--input k=v]... [--single] [--wait ms]` | Start an isolated plugin-provider sign-in |
+| | `accounts prune` | Prune orphan directories without credentials |
+| | `accounts browser [status\|open\|close] <provider> <key> [--target URL]` | Check status, open, or close an account's isolated fingerprint browser (`status` subcommand optional) |
+| | `accounts hosting` / `accounts hosting [get\|enable\|disable\|run\|cancel] <provider> <key>` | Inspect all hosting policies or get / enable / disable / run / cancel renew hosting for one account |
+| **Asset management** | `assets` / `assets get <id>` | List registered assets / fetch one asset by ID |
+| | `assets add <type> <account> [--note TEXT]` / `assets update <id> [--type T] [--account A] [--note TEXT]` / `assets delete <id>` | Add, update, or delete an asset (`type`: `google-mail\|microsoft-mail\|cn-phone\|apple-id`) |
+| **Sign-in flows** | `signin start --provider ID [--proxy ID] [--method LABEL] [--input k=v]... [--account KEY] [--rotate] [--single] [--wait ms]` | Start an isolated plugin-provider sign-in (supports existing `--account` and `--rotate` fingerprint rotation) |
 | | `signin status [--wait ms]` / `signin code <code>` / `signin cancel` | Inspect status / submit one-time code / cancel sign-in |
-| | `native start --provider ID [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | Drive a magpie built-in provider sign-in (paste callback URL or code) |
+| | `native start --provider ID [--proxy ID\|direct] [--account KEY] [--rotate] [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | Drive a magpie built-in provider sign-in (`codex` / `copilot` / `gemini`) inside the isolated browser |
 | **Browser & checks** | `env [--wait ms]` / `env prepare [--wait ms]` / `env cancel` | Check, start, or cancel one-time login browser download |
-| | `check <provider> <key> [--wait ms]` | Inspect an account's `who.1ms.dog` identity check job |
+| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--wait ms]` | Inspect, start (`check run`), or cancel an account's `who.1ms.dog` identity check (`A`–`F` grade) |
 | **Market & report** | `market status` / `market install <package>` | Check market install job / install a provider plugin from magpie's catalog |
 | | `report --provider ID [--note TEXT] [--language LANG]` | Generate a scrubbed issue report body for a provider |
 
 ### Common CLI examples
 
 ```sh
-# 1) Read full state in one call (recommended first command for agents)
+# 1) Read full state in one call (recommended first command for agents) & print version
 bun bin/clean-login.mjs agent
+bun bin/clean-login.mjs version --json
 
 # 2) Prepare the login browser and wait until ready
 bun bin/clean-login.mjs env prepare --wait
 
-# 3) Manage proxies: add, bulk import, update, test, and trust score
+# 3) Manage proxies: add, bulk import, update, test-all, and trust score
 bun bin/clean-login.mjs proxies add hk-home-1 http 127.0.0.1 7102
 bun bin/clean-login.mjs proxies import --file ./exits.txt --type http --prefix HK
 bun bin/clean-login.mjs proxies update <proxyId> --host 10.0.0.2 --exit-port 1080
 bun bin/clean-login.mjs proxy test <proxyId> --provider workbuddy
+bun bin/clean-login.mjs proxies test-all --provider workbuddy
 bun bin/clean-login.mjs proxy score <proxyId> --wait
 
-# 4) Import accounts, sign in, submit code, set exit & note
+# 4) Import accounts, sign in (plugin & native), browser, and identity check
 bun bin/clean-login.mjs accounts import plan
 bun bin/clean-login.mjs accounts import run --only <provider>#<recordId>
 bun bin/clean-login.mjs signin start --provider workbuddy --proxy hk-home-1 --wait
+bun bin/clean-login.mjs signin start --provider workbuddy --account <key> --rotate --wait
+bun bin/clean-login.mjs native start --provider codex --proxy hk-home-1 --account <key> --wait
 bun bin/clean-login.mjs signin code 123456
+bun bin/clean-login.mjs accounts browser open <provider> <key>
+bun bin/clean-login.mjs check run <provider> <key> --wait
 bun bin/clean-login.mjs accounts exit <provider> <key> --mode custom --proxy <proxyId>
 bun bin/clean-login.mjs accounts note <provider> <key> backup
 bun bin/clean-login.mjs accounts delete <provider> <key>
 
-# 5) Maintenance and job control
+# 5) Assets, renew hosting, market install, and job control
+bun bin/clean-login.mjs assets add cn-phone +86-138-0013-8000 --note primary
+bun bin/clean-login.mjs accounts hosting enable <provider> <key>
+bun bin/clean-login.mjs market install @gruu6y/provider-example
+bun bin/clean-login.mjs market status
 bun bin/clean-login.mjs accounts prune
-bun bin/clean-login.mjs accounts hosting
 bun bin/clean-login.mjs env cancel
 bun bin/clean-login.mjs score cancel
 ```
 
 ### Direct HTTP API (for shell-less Agents)
 
-All `/api/*` routes require `x-clean-login-token: <token>`:
+All `/api/*` routes require `x-clean-login-token: <token>`, and **state-changing requests (`POST` / `PATCH` / `DELETE` / `PUT`) also require `x-clean-login-client: 1`**:
 
 - **Compact overview:** `GET /api/agent`, `GET /api/health`
 - **Async routes supporting `?wait=<ms>` blocking:**
@@ -311,7 +327,7 @@ All `/api/*` routes require `x-clean-login-token: <token>`:
   - `GET /api/proxy-score?wait=<ms>` (`POST /api/proxies/:id/score`, `POST /api/proxy-score/cancel`)
   - `GET /api/environment/job?wait=<ms>` (`POST /api/environment/prepare`, `POST /api/environment/cancel`)
   - `GET /api/accounts/:provider/:key/check?wait=<ms>` (`POST /api/accounts/:provider/:key/check`, `POST .../check/cancel`)
-- **Other read/write routes:** `/api/proxies` (plus `/api/proxies/bulk`, `/api/proxies/:id/test`), `/api/accounts` (plus `/import/plan`, `/import`, `/prune`, `/hosting`, `/:provider/:key/exit`, `/:provider/:key/hosting`), `/api/market/install`, `/api/report`.
+- **Other read/write routes:** `/api/proxies` (plus `/api/proxies/bulk`, `POST /api/proxies/:id/test`; CLI `proxies test-all` orchestrates `GET /api/proxies` + per-proxy `POST /api/proxies/:id/test` client-side), `/api/accounts` (plus `/import/plan`, `/import`, `/prune`, `/hosting`, `/:provider/:key/exit`, `/:provider/:key/browser`, `/:provider/:key/hosting`), `/api/assets` (plus `/api/assets/:id`), `/api/market/install`, `/api/report`.
 - **Concurrency guardrail:** Only one sign-in / check / renewal job may run at a time; conflicts return `409`. Run `bun bin/clean-login.mjs help` for full CLI help.
 
 <a id="troubleshooting"></a>
@@ -320,15 +336,16 @@ All `/api/*` routes require `x-clean-login-token: <token>`:
 
 | Symptom | What to do |
 | --- | --- |
-| A provider card has no **Add account** button | The card states why: catalog items must be installed in magpie first; installed plugins must expose a drivable sign-in flow. |
-| Login browser says *Not installed* / download fails | First setup downloads a platform slim archive (153–176 MB: Windows x64 ~176 MB, macOS x64 ~162 MB, macOS arm64 ~154 MB, Linux x64 ~159 MB, Linux arm64 ~153 MB) verified by sha256. Ensure ~1 GB free disk space and network connectivity, then retry. |
+| A provider card has no **Add account** button | The card states why: catalog items must be installed in magpie first (install directly or via `market install`); installed plugins must expose a drivable sign-in flow. |
+| Login browser says *Not installed* / download fails | First setup downloads a platform slim archive (153–176 MB: Windows x64 ~176 MB, macOS x64 ~162 MB, macOS arm64 ~154 MB, Linux x64 ~159 MB, Linux arm64 ~153 MB) and the `fpgen` model (~**1.56 MB** download, ~**213 MB** unpacked), verified by sha256. Ensure ~1 GB free disk space and network connectivity, then retry. |
 | Sign-in fails with `no_url` or `method_input_required` | That sign-in method requires fields first (phone number, site URL, or API key). Fill them in and retry; if it still fails, click **Report a problem** on the card. |
-| Selected SOCKS5 proxy, notified plugin requests bypass it | Runtime `fetch` only supports HTTP/HTTPS proxies; SOCKS5 covers the browser window only. Use an HTTP/HTTPS proxy when both legs must share the exact same exit. |
+| SOCKS5 proxy connection or auth fails | v0.3.0 starts a local `127.0.0.1` HTTP-to-SOCKS5 proxy bridge on demand so both unauthenticated and authenticated SOCKS5 proxies carry the isolated Camoufox browser and plugin `authorize()` / `callback()` / hosted-renewal requests end-to-end. If it fails, check SOCKS5 host, port, credentials, and whether local loopback listening is blocked. |
 | Proxy test fails | Tests connect directly through the proxy and never fall back to direct. Check host, port, credentials, and whether that exit can reach the target host. |
 | Latency shows a leading `~` | Only the TLS handshake finished without an HTTP response (often a WAF block) — not a full request latency. Consider trying another exit. |
 | A signed-in account looks like a new machine / want a genuinely new one | An ordinary sign-in again **reuses the old fingerprint**; verify the pinned ID on **Accounts**. To deliberately switch to a brand-new machine, click **Renew fingerprint** on the signed-in row to draw a new fingerprint and clear the old profile while keeping the account and credentials. |
-| Identity check returned C or D | That exit looks dirty — pick another proxy exit and sign in again. |
+| Identity check returned grade `C`–`F` (`C` / `D` / `E` / `F`) | That exit looks dirty — pick another proxy exit and sign in again. |
 | Renew hosting auto-paused | Open **Renew hosting** on that row to inspect the reason (CAPTCHA / device code / OTP required, account identity mismatch, or repeated post-expiry failures), resolve it, and re-enable manually. |
+| `assets.json` reports recovery from corruption | Invalid JSON on load is automatically quarantined to a `.corrupt` backup (`assets.json.corrupt.*`) and recovered with an empty store so you can rescue data from the backup file manually. |
 | Anything else | Open an [issue](https://github.com/Gruu6y/magpie-clean-login/issues) with expected behavior, actual result, affected provider/proxy, and scrubbed screenshots. **Never paste real tokens, cookies, or proxy passwords.** |
 
 <a id="privacy"></a>
@@ -337,7 +354,7 @@ All `/api/*` routes require `x-clean-login-token: <token>`:
 
 - **Zero telemetry, no cloud account:** Aside from actions you explicitly initiate (proxy tests, trust scores, identity checks, browser download, provider sign-ins), Clean Login sends no outbound requests.
 - **Where data lives:**
-  - Proxies, account ledger, pinned fingerprints, isolated browser profiles, and renewal policies (`renew-hosting.json` — toggle/timestamps/results only, no credentials) live under `~/.config/magpie/magpie-clean-login/`.
+  - Proxies, account ledger, assets (`assets.json`, quarantined to `assets.json.corrupt.*` if corrupted), service discovery (`service.json`), pinned fingerprints, isolated browser profiles, and renewal policies (`renew-hosting.json` — toggle/timestamps/results only, no credentials) live under `~/.config/magpie/magpie-clean-login/`.
   - Market catalog is read from `~/.cache/magpie/`; per-account exits sync to `~/.config/magpie/providers.json`.
   - Login browser and fingerprint model cache: Windows `%LOCALAPPDATA%/magpie-clean-login/camoufox` · macOS `~/Library/Caches/magpie-clean-login/camoufox` · Linux `$XDG_CACHE_HOME/magpie-clean-login/camoufox`.
 - **Credential safety:** Proxy passwords stay local and are never returned to the UI or written to logs; a per-process random page token gates all API routes, and the page only renders inside magpie's sandboxed frame.
@@ -354,7 +371,7 @@ All `/api/*` routes require `x-clean-login-token: <token>`:
 | `CAMOUFOX_EXECUTABLE_PATH` | Point to an existing Camoufox executable |
 | `MAGPIE_CLEAN_LOGIN_DISPLAY` | Explicit X11 display (e.g., `:99`) on headless Linux when `DISPLAY` / `WAYLAND_DISPLAY` is unset |
 | `MAGPIE_CLEAN_LOGIN_FONTCONFIG` | Linux fontconfig override: `system` (`/etc/fonts/fonts.conf`) or a custom `fonts.conf` path (never overrides existing `FONTCONFIG_FILE`) |
-| `CLEAN_LOGIN_URL` / `CLEAN_LOGIN_PORT` | Override CLI target server URL / port (default `http://127.0.0.1:3492`) |
+| `CLEAN_LOGIN_URL` / `CLEAN_LOGIN_PORT` | Override CLI target server URL / port (auto-discovers `<dataDir>/service.json`, fallback `http://127.0.0.1:3492`) |
 | `MAGPIE_CLEAN_LOGIN_IP_ENDPOINT` | Override general exit-check endpoint |
 | `MAGPIE_CLEAN_LOGIN_PROXY_TIMEOUT_MS` / `MAGPIE_CLEAN_LOGIN_SCORE_TIMEOUT_MS` / `MAGPIE_CLEAN_LOGIN_CHECK_TIMEOUT_MS` | Override timeouts (ms) for proxy test / trust score / identity check |
 

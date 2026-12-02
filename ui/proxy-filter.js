@@ -62,13 +62,21 @@ function selectionOf(regions) {
 // because a name may spell the same tag in different case (`NF` / `nf`).
 export const KEYWORD_TAGS = Object.freeze(["家宽", "静态"]);
 
+const KEYWORD_ALIASES = Object.freeze({
+  家宽: Object.freeze(["家宽", "住宅", "residential", "isp"]),
+  静态: Object.freeze(["静态", "static"]),
+});
+
 export function proxyName(proxy = {}) {
   return typeof proxy?.name === "string" ? proxy.name : "";
 }
 
 export function hasKeyword(proxy, keyword) {
   if (typeof keyword !== "string" || keyword === "") return false;
-  return proxyName(proxy).toLowerCase().includes(keyword.toLowerCase());
+  const name = proxyName(proxy).toLowerCase();
+  if (!name) return false;
+  const aliases = KEYWORD_ALIASES[keyword] || [keyword];
+  return aliases.some((term) => name.includes(term.toLowerCase()));
 }
 
 // Keyword counts in the curated order, so the chips never reshuffle as the

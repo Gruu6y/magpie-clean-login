@@ -239,7 +239,11 @@ function validateBulkItem(parsed) {
   if (!host || host.length > BULK_LIMITS.host || /[<>\s\u0000-\u001f\u007f]/.test(host)) {
     return { ok: false, reason: "invalid_host" };
   }
-  const port = Number(parsed.port);
+  const rawPort = typeof parsed.port === "number" ? String(parsed.port) : String(parsed.port ?? "").trim();
+  if (!/^\d{1,5}$/.test(rawPort)) {
+    return { ok: false, reason: "invalid_port" };
+  }
+  const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { ok: false, reason: "invalid_port" };
   }

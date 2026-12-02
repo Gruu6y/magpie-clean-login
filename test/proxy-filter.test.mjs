@@ -312,3 +312,25 @@ test("filterProxies supports search, status, usage filtering and sortProxies pre
   expect(sortProxies(rows, "usage", { usageCounts: { p3: 3, p1: 1 } }).map((p) => p.id)).toEqual(["p3", "p1", "p2"]);
   expect(rows.map((p) => p.id)).toEqual(["p1", "p2", "p3"]);
 });
+
+test("bilingual keyword aliases match residential/isp/住宅 and static tags", () => {
+  const bilingual = [
+    { id: "r1", name: "US-Residential-01" },
+    { id: "r2", name: "HK-ISP-02" },
+    { id: "r3", name: "TW-住宅-03" },
+    { id: "s1", name: "JP-Static-01" },
+    { id: "o1", name: "SG-Datacenter" },
+  ];
+  expect(hasKeyword(bilingual[0], "家宽")).toBe(true);
+  expect(hasKeyword(bilingual[1], "家宽")).toBe(true);
+  expect(hasKeyword(bilingual[2], "家宽")).toBe(true);
+  expect(hasKeyword(bilingual[3], "静态")).toBe(true);
+  expect(hasKeyword(bilingual[4], "家宽")).toBe(false);
+  expect(hasKeyword(bilingual[4], "静态")).toBe(false);
+  expect(distinctKeywords(bilingual)).toEqual([
+    { keyword: "家宽", count: 3 },
+    { keyword: "静态", count: 1 },
+  ]);
+  expect(filterProxies(bilingual, { keywords: ["家宽"] }).map((p) => p.id)).toEqual(["r1", "r2", "r3"]);
+  expect(filterProxies(bilingual, { keywords: ["静态"] }).map((p) => p.id)).toEqual(["s1"]);
+});

@@ -104,3 +104,10 @@ test("parseBulkProxies honors defaultType, deduplicates connections, disambiguat
   expect(parsed.items.every((item) => item.type === "socks5")).toBe(true);
   expect(parsed.truncated).toBe(1);
 });
+
+test("lib/proxies.mjs re-exports parseBulkProxies and PROXY_BULK_LIMIT from ui/proxy-state.js", async () => {
+  const libProxies = await import("../lib/proxies.mjs");
+  expect(libProxies.parseBulkProxies).toBe(parseBulkProxies);
+  expect(libProxies.PROXY_BULK_LIMIT).toBe(PROXY_BULK_LIMIT);
+  expect(libProxies.proxyConnectionKey).toBe(proxyConnectionKey);
+});

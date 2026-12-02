@@ -13,10 +13,17 @@ const root = join(import.meta.dir, "..");
 // compared against strings in `ui/index.html` and asserted with `toContain`:
 // on Windows `join` would produce `ui\app.js` and the guard would fail for a
 // reason that has nothing to do with the file it names.
-const listed = (dir, extension) =>
-  readdirSync(join(root, dir))
-    .filter((name) => name.endsWith(extension))
-    .map((name) => `${dir}/${name}`);
+const listed = (dir, extension) => {
+  const results = [];
+  for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      results.push(...listed(`${dir}/${entry.name}`, extension));
+    } else if (entry.name.endsWith(extension)) {
+      results.push(`${dir}/${entry.name}`);
+    }
+  }
+  return results;
+};
 
 const SHIPPED = [
   ...listed("ui", ".js"),

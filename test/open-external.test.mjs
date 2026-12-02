@@ -4,7 +4,13 @@
 
 import { EventEmitter } from "node:events";
 import { expect, test } from "bun:test";
-import { describeOpen, isAllowedSignInUrl, openCommand, openExternal } from "../lib/open-external.mjs";
+import {
+  describeOpen,
+  isAllowedSignInUrl,
+  isPrivateOrLoopbackHost,
+  openCommand,
+  openExternal,
+} from "../lib/open-external.mjs";
 import { ISSUE_NEW_URL } from "../lib/issue-report.mjs";
 
 class FakeChild extends EventEmitter {
@@ -107,5 +113,99 @@ test("allowAnyHttps still refuses every non-https or credentialed URL", async ()
     });
   }
   expect(isAllowedSignInUrl(undefined)).toBe(false);
+  expect(calls).toHaveLength(0);
+});
+
+test("isPrivateOrLoopbackHost blocks loopback, RFC1918, link-local, ULA, IPv4-mapped IPv6, and bypasses", () => {
+  for (const blocked of [
+    "localhost",
+    "sub.localhost",
+    "localhost.",
+    "127.0.0.1",
+    "127.255.255.254",
+    "0.0.0.0",
+    "0.1.2.3",
+    "10.0.0.1",
+    "172.16.0.1",
+    "172.31.255.255",
+    "192.168.1.1",
+    "169.254.169.254",
+    "::1",
+    "[::1]",
+    "::",
+    "[::]",
+    "fe80::1",
+    "[fe80::1]",
+    "febf::1",
+    "fc00::1",
+    "fd12:3456::1",
+    "::ffff:127.0.0.1",
+    "[::ffff:7f00:1]",
+    "::ffff:10.0.0.1",
+    "[::ffff:a00:1]",
+    "::ffff:169.254.169.254",
+    "::ffff:192.168.1.1",
+    "2130706433",
+    "0x7f000001",
+    "0177.0.0.1",
+    "127.1",
+    "0x7f.0.0.1",
+    "intranet",
+    "",
+  ]) {
+    expect(isPrivateOrLoopbackHost(blocked), blocked).toBe(true);
+  }
+
+  for (const allowed of [
+    "accounts.google.com",
+    "auth.openai.com",
+    "github.com",
+    "172.15.255.255",
+    "172.32.0.1",
+    "192.167.1.1",
+    "2606:4700:4700::1111",
+  ]) {
+    expect(isPrivateOrLoopbackHost(allowed), allowed).toBe(false);
+  }
+});
+
+test("isAllowedSignInUrl and openExternal block SSRF private/loopback/metadata/bypass URLs", async () => {
+  const { spawnImpl, calls } = fakeSpawn();
+  for (const bad of [
+    "https://localhost/login",
+    "https://app.localhost/login",
+    "https://127.0.0.1:8443/login",
+    "https://0.0.0.0/login",
+    "https://10.0.0.1/login",
+    "https://172.16.0.1/login",
+    "https://192.168.1.1/login",
+    "https://169.254.169.254/latest/meta-data/",
+    "https://[::1]/login",
+    "https://[::]/login",
+    "https://[fe80::1]/login",
+    "https://[fc00::1]/login",
+    "https://[fd00::1]/login",
+    "https://[::ffff:127.0.0.1]/login",
+    "https://[::ffff:10.0.0.1]/login",
+    "https://[::ffff:7f00:1]/login",
+    "https://2130706433/login",
+    "https://0x7f000001/login",
+    "https://0177.0.0.1/login",
+    "https://127.1/login",
+    "https://intranet/login",
+  ]) {
+    expect(isAllowedSignInUrl(bad), bad).toBe(false);
+    await expect(openExternal(bad, { spawnImpl, allowAnyHttps: true })).rejects.toMatchObject({
+      code: "url-not-allowed",
+      status: 400,
+    });
+  }
+  for (const good of [
+    "https://accounts.google.com/o/oauth2/v2/auth",
+    "https://auth.openai.com/authorize",
+    "https://github.com/login/oauth/authorize",
+  ]) {
+    expect(isAllowedSignInUrl(good), good).toBe(true);
+  }
   expect(calls).toHaveLength(0);
 });

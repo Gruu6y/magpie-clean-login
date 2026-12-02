@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { LOCALES, messages } from "../ui/i18n/index.js";
 
 const root = join(import.meta.dir, "..");
 const app = readFileSync(join(root, "ui", "app.js"), "utf8");
@@ -18,7 +19,6 @@ function literalAfter(marker) {
   return new Function(`return ${match[1].replace(/;$/, "")}`)();
 }
 
-const messages = literalAfter("const messages");
 const errorKeys = literalAfter("const errorKeys");
 
 const fnMatch = /function apiErrorText\(error\) \{[\s\S]*?\n\}/.exec(app);
@@ -30,8 +30,6 @@ const apiErrorTextFor = (lang) =>
     messages[lang],
     errorKeys,
   );
-
-const LOCALES = ["en", "zh-Hans", "zh-Hant", "ja"];
 
 describe("proxy apiErrorText covers every locale and code", () => {
   test("the four locale tables each define errorNameTaken", () => {

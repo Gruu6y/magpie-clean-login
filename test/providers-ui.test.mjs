@@ -139,13 +139,13 @@ test("a key-only or local-session provider renders no add entry", () => {
 });
 
 test("a built-in provider magpie signs in itself still gets an add entry", () => {
-  // antigravity and friends ship with magpie: there is no plugin to scan, so a
-  // rule that reads only the plugin layer hides the entry on exactly the
+  // codex, copilot and gemini ship with magpie: there is no plugin to scan,
+  // so a rule that reads only the plugin layer hides the entry on exactly the
   // providers a user has no other way to add. magpie's own command line is the
-  // door there.
+  // door there. Uninstalled antigravity does not get a native door.
   const view = mergeProviderSources({
     local: PROVIDERS.map(publicProvider),
-    magpie: ["antigravity", "codex"],
+    magpie: ["antigravity", "codex", "gemini"],
     plugins: {
       available: true,
       providers: [
@@ -157,10 +157,15 @@ test("a built-in provider magpie signs in itself still gets an add entry", () =>
       ],
     },
   });
+  const gemini = view.providers.find((provider) => provider.id === "gemini");
+  expect(gemini.nativeSignIn).toBe(true);
+  expect(signInDoor(gemini)).toBe("native");
+  expect(providerCanSignIn(gemini)).toBe(true);
+
   const antigravity = view.providers.find((provider) => provider.id === "antigravity");
-  expect(antigravity.nativeSignIn).toBe(true);
-  expect(signInDoor(antigravity)).toBe("native");
-  expect(providerCanSignIn(antigravity)).toBe(true);
+  expect(antigravity.nativeSignIn).toBe(false);
+  expect(signInDoor(antigravity)).toBe("none");
+  expect(providerCanSignIn(antigravity)).toBe(false);
 
   // A plugin that offers only a key is not quietly turned into a browser
   // sign-in: the card keeps its no-entry verdict.
