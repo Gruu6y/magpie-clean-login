@@ -3,7 +3,7 @@
 // browser, provider plugin or child process is ever started; all state stays
 // in a temp directory.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TOKEN_HEADER, startServer } from "../lib/server.mjs";
@@ -194,6 +194,8 @@ test("/api/agent returns a compact, self-describing digest", async () => {
     score: "measuring",
     check: "idle",
     environment: "preparing",
+    marketInstall: "idle",
+    renewHosting: "idle",
   });
   expect(body.state.environment).toEqual({
     state: "installing",
@@ -332,4 +334,121 @@ test("the existing status routes are unchanged without a wait parameter", async 
   const score = await (await api("GET", "/api/proxy-score")).json();
   expect(score.job).toEqual({ state: "measuring" });
   expect(score.browserOpen).toBe(true);
+});
+
+test("/api/agent merges market catalog, cached magpie providers, and marketInstall/renewHosting job states", async () => {
+  const localTmp = mkdtempSync(join(tmpdir(), "clean-login-agent-catalog-"));
+  const cacheDir = join(localTmp, "magpie-cache");
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(
+    join(cacheDir, "providers-state.json"),
+    JSON.stringify({ providers: { providers: [{ id: "qoder-cn", name: "Qoder CN" }] } }),
+    "utf8",
+  );
+  writeFileSync(
+    join(cacheDir, "plugin-market.json"),
+    JSON.stringify({
+      plugins: [
+        {
+          package: "@magpie-community/opencode-qoder-auth",
+          name: "Qoder Auth",
+          providers: ["qoder-cn"],
+        },
+      ],
+    }),
+    "utf8",
+  );
+
+  let marketState = { state: "running" };
+  let activeRenewal = { provider: "workbuddy", key: "workbuddy" };
+  const extraService = await startServer({
+    port: 0,
+    dataDir: join(localTmp, "data"),
+    env: {
+      ...process.env,
+      MAGPIE_CONFIG_DIR: join(localTmp, "magpie-config"),
+      MAGPIE_CLEAN_LOGIN_DATA: join(localTmp, "data"),
+      MAGPIE_CACHE_DIR: cacheDir,
+    },
+    pluginScanner,
+    signIn,
+    nativeSignIn,
+    proxyScore,
+    identityCheck,
+    environment,
+    marketInstaller: {
+      read: () => marketState,
+      start: () => marketState,
+    },
+    renewHosting: {
+      running: () => activeRenewal,
+      snapshot: async () => ({ policies: [], running: activeRenewal }),
+      viewOf: async () => null,
+    },
+  });
+  try {
+    const html = await (await fetch(`http://127.0.0.1:${extraService.port}/`)).text();
+    const extraToken = /name="clean-login-token" content="([0-9a-f]{64})"/.exec(html)?.[1];
+    const callExtra = (method, path, body) =>
+      fetch(`http://127.0.0.1:${extraService.port}${path}`, {
+        method,
+        headers: { "content-type": "application/json", [TOKEN_HEADER]: extraToken },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+
+    // Seed lastMagpieProviders via POST /api/provider-sources (antigravity is in local,
+    // workbuddy is in plugins, and extra-magpie is magpie-only).
+    const postRes = await callExtra("POST", "/api/provider-sources", {
+      magpie: {
+        providers: [
+          { id: "antigravity", name: "Antigravity" },
+          { id: "workbuddy", name: "WorkBuddy" },
+          { id: "extra-magpie", name: "Extra Magpie" },
+        ],
+      },
+    });
+    expect(postRes.status).toBe(200);
+
+    const res = await callExtra("GET", "/api/agent");
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.state.jobs.marketInstall).toBe("running");
+    expect(body.state.jobs.renewHosting).toBe("running");
+
+    const qoder = body.state.providers.find((provider) => provider.id === "qoder-cn");
+    expect(qoder).toMatchObject({
+      id: "qoder-cn",
+      name: "Qoder CN",
+      presence: "catalog",
+      pluginPackage: "@magpie-community/opencode-qoder-auth",
+    });
+    const antigravity = body.state.providers.find((provider) => provider.id === "antigravity");
+    expect(antigravity).toMatchObject({
+      id: "antigravity",
+      presence: "both",
+    });
+    const wb = body.state.providers.find((provider) => provider.id === "workbuddy");
+    expect(wb).toMatchObject({
+      id: "workbuddy",
+      presence: "magpie-only",
+      pluginPackage: "@magpie/workbuddy",
+    });
+    const extraMagpie = body.state.providers.find((provider) => provider.id === "extra-magpie");
+    expect(extraMagpie).toMatchObject({
+      id: "extra-magpie",
+      name: "Extra Magpie",
+      presence: "magpie-only",
+      pluginPackage: null,
+    });
+
+    marketState = null;
+    activeRenewal = null;
+    const idleBody = await (await callExtra("GET", "/api/agent")).json();
+    expect(idleBody.state.jobs.marketInstall).toBe("idle");
+    expect(idleBody.state.jobs.renewHosting).toBe("idle");
+  } finally {
+    await extraService.close();
+    rmSync(localTmp, { recursive: true, force: true });
+  }
 });
