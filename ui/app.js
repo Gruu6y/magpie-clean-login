@@ -243,6 +243,16 @@ const messages = {
     errorRateLimited: "GitHub rate-limited the download. Set GITHUB_TOKEN or the browser URL override, then retry.",
     errorExtractFailed: "The browser archive could not be unpacked.",
     errorEnvironmentUnknown: "The browser setup failed.",
+    errorImpitNetwork:
+      "The native network binding (impit) could not be downloaded or repaired automatically. Check your network or proxy, or set CLEAN_LOGIN_IMPIT_REGISTRY, then retry.",
+    errorImpitChecksum:
+      "The downloaded native network binding (impit) failed its integrity check and was not installed. Retry, or check if a proxy, mirror, or CLEAN_LOGIN_IMPIT_REGISTRY is rewriting downloads.",
+    errorImpitInstallFailed:
+      "The native network binding (impit) could not be repaired or written to disk. Check directory permissions, retry, or set CLEAN_LOGIN_IMPIT_REGISTRY and reinstall the plugin.",
+    errorImpitMissing:
+      "The native network binding (impit) is missing from this installation. Reinstall or update the plugin, or retry after setting CLEAN_LOGIN_IMPIT_REGISTRY.",
+    errorImpitPlatformUnsupported:
+      "The native network binding (impit) has no prebuilt package for this platform/architecture.",
     proxiesTitle: "Proxy IPs",
     proxiesCopy: "Each account signs in and makes requests through the proxy you choose.",
     proxiesEmptyTitle: "No proxy IPs yet",
@@ -856,6 +866,16 @@ const messages = {
     errorRateLimited: "GitHub 对下载进行了限流。请设置 GITHUB_TOKEN 或浏览器 URL 覆盖后重试。",
     errorExtractFailed: "无法解压浏览器压缩包。",
     errorEnvironmentUnknown: "浏览器设置失败。",
+    errorImpitNetwork:
+      "原生网络绑定（impit）自动下载或修复失败。请检查网络连接或代理，或设置 CLEAN_LOGIN_IMPIT_REGISTRY 后重试。",
+    errorImpitChecksum:
+      "下载的原生网络绑定（impit）未通过完整性校验，未予安装。请重试，或检查代理、镜像源或 CLEAN_LOGIN_IMPIT_REGISTRY 是否改写了下载内容。",
+    errorImpitInstallFailed:
+      "原生网络绑定（impit）无法自动修复或写入磁盘。请检查目录权限后重试，或设置 CLEAN_LOGIN_IMPIT_REGISTRY 并重新安装插件。",
+    errorImpitMissing:
+      "此安装中缺少原生网络绑定（impit）。请重新安装或更新插件，或设置 CLEAN_LOGIN_IMPIT_REGISTRY 后重试。",
+    errorImpitPlatformUnsupported:
+      "原生网络绑定（impit）暂不提供当前系统平台或架构的预编译包。",
     proxiesTitle: "代理 IP",
     proxiesCopy: "账号通过你选择的代理完成登录和后续请求。",
     proxiesEmptyTitle: "还没有代理 IP",
@@ -1468,6 +1488,16 @@ const messages = {
     errorRateLimited: "GitHub 對下載進行了限流。請設定 GITHUB_TOKEN 或瀏覽器 URL 覆寫後重試。",
     errorExtractFailed: "無法解壓縮瀏覽器壓縮檔。",
     errorEnvironmentUnknown: "瀏覽器設定失敗。",
+    errorImpitNetwork:
+      "原生網路繫結（impit）自動下載或修復失敗。請檢查網路連線或代理，或設定 CLEAN_LOGIN_IMPIT_REGISTRY 後重試。",
+    errorImpitChecksum:
+      "下載的原生網路繫結（impit）未通過完整性校驗，未予安裝。請重試，或檢查代理、鏡像來源或 CLEAN_LOGIN_IMPIT_REGISTRY 是否改寫了下載內容。",
+    errorImpitInstallFailed:
+      "原生網路繫結（impit）無法自動修復或寫入磁碟。請檢查目錄權限後重試，或設定 CLEAN_LOGIN_IMPIT_REGISTRY 並重新安裝外掛。",
+    errorImpitMissing:
+      "此安裝中缺少原生網路繫結（impit）。請重新安裝或更新外掛，或設定 CLEAN_LOGIN_IMPIT_REGISTRY 後重試。",
+    errorImpitPlatformUnsupported:
+      "原生網路繫結（impit）暫不提供目前系統平台或架構的預編譯套件。",
     proxiesTitle: "代理 IP",
     proxiesCopy: "帳號透過你選擇的代理完成登入和後續請求。",
     proxiesEmptyTitle: "還沒有代理 IP",
@@ -2080,6 +2110,16 @@ const messages = {
     errorRateLimited: "GitHub がダウンロードをレート制限しました。GITHUB_TOKEN またはブラウザー URL の上書きを設定して再試行してください。",
     errorExtractFailed: "ブラウザーのアーカイブを展開できませんでした。",
     errorEnvironmentUnknown: "ブラウザーのセットアップに失敗しました。",
+    errorImpitNetwork:
+      "ネイティブネットワークバインディング（impit）の自動ダウンロードまたは修復に失敗しました。ネットワークやプロキシを確認するか、CLEAN_LOGIN_IMPIT_REGISTRY を設定して再試行してください。",
+    errorImpitChecksum:
+      "ダウンロードしたネイティブネットワークバインディング（impit）が整合性チェックに失敗したためインストールされませんでした。再試行するか、プロキシ・ミラーや CLEAN_LOGIN_IMPIT_REGISTRY がダウンロードを書き換えていないか確認してください。",
+    errorImpitInstallFailed:
+      "ネイティブネットワークバインディング（impit）を自動修復またはディスクに書き込めませんでした。ディレクトリの権限を確認して再試行するか、CLEAN_LOGIN_IMPIT_REGISTRY を設定してプラグインを再インストールしてください。",
+    errorImpitMissing:
+      "このインストールにはネイティブネットワークバインディング（impit）がありません。プラグインを再インストール・更新するか、CLEAN_LOGIN_IMPIT_REGISTRY を設定して再試行してください。",
+    errorImpitPlatformUnsupported:
+      "ネイティブネットワークバインディング（impit）は現在のプラットフォーム／アーキテクチャ向けのビルド済みパッケージを提供していません。",
     proxiesTitle: "プロキシ IP",
     proxiesCopy: "アカウントは選択したプロキシ経由でログインし、リクエストを送ります。",
     proxiesEmptyTitle: "プロキシ IP がありません",
@@ -2821,12 +2861,38 @@ function accountErrorText(error) {
   return text[accountErrorKeys[error?.code]] || serverErrorText(error);
 }
 
+const impitErrorKeys = {
+  impit_missing: "errorImpitMissing",
+  impit_package_missing: "errorImpitMissing",
+  impit_platform_unsupported: "errorImpitPlatformUnsupported",
+  impit_registry_unreachable: "errorImpitNetwork",
+  impit_download_failed: "errorImpitNetwork",
+  impit_integrity_mismatch: "errorImpitChecksum",
+  impit_checksum_mismatch: "errorImpitChecksum",
+  impit_install_failed: "errorImpitInstallFailed",
+  impit_heal_failed: "errorImpitInstallFailed",
+};
+
+function impitErrorText(code) {
+  if (typeof code !== "string" || !code.startsWith("impit_")) return "";
+  return text[impitErrorKeys[code]] || text.errorImpitInstallFailed;
+}
+
 const accountBrowserErrorKeys = {
   not_found: "errorAccountNotFound",
   identity_missing: "browserErrorIdentityMissing",
   executable_missing: "browserErrorExecutableMissing",
   browser_missing: "browserErrorExecutableMissing",
   runtime_missing: "browserErrorExecutableMissing",
+  impit_missing: "errorImpitMissing",
+  impit_package_missing: "errorImpitMissing",
+  impit_platform_unsupported: "errorImpitPlatformUnsupported",
+  impit_registry_unreachable: "errorImpitNetwork",
+  impit_download_failed: "errorImpitNetwork",
+  impit_integrity_mismatch: "errorImpitChecksum",
+  impit_checksum_mismatch: "errorImpitChecksum",
+  impit_install_failed: "errorImpitInstallFailed",
+  impit_heal_failed: "errorImpitInstallFailed",
   browser_already_open: "browserErrorAlreadyOpen",
   browser_open: "errorAccountBrowserOpen",
   signin_running: "browserErrorSignInRunning",
@@ -2842,7 +2908,11 @@ const accountBrowserErrorKeys = {
 };
 
 function accountBrowserErrorText(error) {
-  return text[accountBrowserErrorKeys[error?.code]] || serverErrorText(error);
+  return (
+    text[accountBrowserErrorKeys[error?.code]] ||
+    impitErrorText(error?.code) ||
+    serverErrorText(error)
+  );
 }
 
 // The asset routes report their own codes. `not_found` means an asset row, not
@@ -2887,6 +2957,15 @@ function navigationWarningText(warning, key) {
 const environmentErrorKeys = {
   insufficient_disk: "errorInsufficientDisk",
   installer_unavailable: "errorInstallerUnavailable",
+  impit_missing: "errorImpitMissing",
+  impit_package_missing: "errorImpitMissing",
+  impit_platform_unsupported: "errorImpitPlatformUnsupported",
+  impit_registry_unreachable: "errorImpitNetwork",
+  impit_download_failed: "errorImpitNetwork",
+  impit_integrity_mismatch: "errorImpitChecksum",
+  impit_checksum_mismatch: "errorImpitChecksum",
+  impit_install_failed: "errorImpitInstallFailed",
+  impit_heal_failed: "errorImpitInstallFailed",
   download_failed: "errorDownloadFailed",
   rate_limited: "errorRateLimited",
   extract_failed: "errorExtractFailed",
@@ -2896,7 +2975,7 @@ const environmentErrorKeys = {
 };
 
 function environmentErrorText(code) {
-  return text[environmentErrorKeys[code]] || text.errorEnvironmentUnknown;
+  return text[environmentErrorKeys[code]] || impitErrorText(code) || text.errorEnvironmentUnknown;
 }
 
 function applyText() {
@@ -4936,6 +5015,8 @@ function serverErrorText(error) {
   // has no serverMessage. Showing that bare word in the sign-in dialog tells
   // the user nothing; it has a localized string like every other code.
   if (code === "network") return text.errorNetwork;
+  const impitMessage = impitErrorText(code);
+  if (impitMessage) return impitMessage;
   const key = (code !== "not_found" ? errorKeys[code] : undefined) || checkErrorKeys[code];
   if (key && text[key]) return text[key];
   return [code, message].filter(Boolean).join(" · ") || apiErrorText(error);
@@ -5979,6 +6060,8 @@ function environmentChecksumVerified(env) {
 function environmentRequestErrorText(error) {
   const code = error?.code;
   if (code && environmentErrorKeys[code]) return text[environmentErrorKeys[code]];
+  const impitMessage = impitErrorText(code);
+  if (impitMessage) return impitMessage;
   return apiErrorText(error);
 }
 

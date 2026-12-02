@@ -17,12 +17,14 @@ import {
   SignInBrowserError,
   buildLaunchInput,
   hostEnv,
+  killChild,
   launchIdentityCheckBrowser,
   launchScoreBrowser,
   launchSignInBrowser,
   openSignInBrowser,
   toPlaywrightProxy,
 } from "../lib/browser-launcher.mjs";
+import { ImpitNativeError } from "../lib/impit-native.mjs";
 
 const tempDirs = [];
 
@@ -1912,4 +1914,266 @@ test("purpose='account' omits local paths and raw error details from executable,
   expect(hostIpcErr.status).toBe(502);
   expect(hostIpcErr.message).not.toContain(profileDir);
   expect(hostIpcErr.message).not.toContain("pw-ipc");
+});
+
+test("openSignInBrowser and launchSignInBrowser preserve impit_* codes, status 503, and sanitized messages", async () => {
+  const dir = await tempDir();
+  const profileDir = join(dir, "profile");
+  const exe = join(dir, "camoufox.exe");
+  await writeFile(exe, "exe");
+
+  // 1. openSignInBrowser in both signin and account purposes preserves impit_* code & status 503.
+  for (const purpose of ["signin", "account"]) {
+    let err;
+    try {
+      await openSignInBrowser({
+        executablePath: exe,
+        url: purpose === "account" ? "about:blank" : "https://provider.example/auth",
+        profileDir,
+        identity: {},
+        purpose,
+        deps: {
+          checkExecutable: async () => true,
+          loadCamoufox: async () => {
+            throw new ImpitNativeError(
+              "impit_registry_unreachable",
+              `GET https://u:secret-open@registry.example/pkg failed at ${dir}`,
+            );
+          },
+        },
+      });
+    } catch (caught) {
+      err = caught;
+    }
+    expect(err).toBeInstanceOf(SignInBrowserError);
+    expect(err.code).toBe("impit_registry_unreachable");
+    expect(err.status).toBe(503);
+    expect(err.message).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+    expect(err.message).not.toContain("secret-open");
+    expect(err.message).not.toContain(dir);
+  }
+
+  // 2. An ImpitNativeError without an impit_* code falls back to impit_missing with status 503.
+  let fallbackErr;
+  try {
+    await openSignInBrowser({
+      executablePath: exe,
+      url: "about:blank",
+      profileDir,
+      identity: {},
+      purpose: "account",
+      deps: {
+        checkExecutable: async () => true,
+        loadCamoufox: async () => {
+          throw new ImpitNativeError("unexpected", "missing binding");
+        },
+      },
+    });
+  } catch (caught) {
+    fallbackErr = caught;
+  }
+  expect(fallbackErr).toBeInstanceOf(SignInBrowserError);
+  expect(fallbackErr.code).toBe("impit_missing");
+  expect(fallbackErr.status).toBe(503);
+
+  // 3. launchSignInBrowser IPC error in account mode preserves impit_* code & sanitized message.
+  const child = new EventEmitter();
+  child.pid = 91;
+  child.kill = () => {};
+  child.send = () => {};
+  child.unref = () => {};
+  child.channel = { unref: () => {} };
+  let ipcImpitErr;
+  try {
+    await launchSignInBrowser({
+      executablePath: exe,
+      url: "about:blank",
+      profileDir,
+      purpose: "account",
+      deps: {
+        fork: () => {
+          queueMicrotask(() =>
+            child.emit("message", {
+              type: "error",
+              code: "impit_registry_unreachable",
+              status: 503,
+              message: `impit download failed via http://u:pw-ipc-impit@proxy:8080 in ${profileDir}; set CLEAN_LOGIN_IMPIT_REGISTRY`,
+            }),
+          );
+          return child;
+        },
+      },
+    });
+  } catch (caught) {
+    ipcImpitErr = caught;
+  }
+  expect(ipcImpitErr).toBeInstanceOf(SignInBrowserError);
+  expect(ipcImpitErr.code).toBe("impit_registry_unreachable");
+  expect(ipcImpitErr.status).toBe(503);
+  expect(ipcImpitErr.message).toContain("CLEAN_LOGIN_IMPIT_REGISTRY");
+  expect(ipcImpitErr.message).not.toBe("The account browser runtime could not be loaded.");
+  expect(ipcImpitErr.message).not.toBe("The account browser could not be opened.");
+  expect(ipcImpitErr.message).not.toContain("pw-ipc-impit");
+  expect(ipcImpitErr.message).not.toContain(profileDir);
+
+  // 4. launchIdentityCheckBrowser preserves impit_* status 503 and sanitizes the message.
+  const idChild = new EventEmitter();
+  idChild.pid = 92;
+  idChild.kill = () => {};
+  idChild.send = () => {};
+  idChild.unref = () => {};
+  idChild.channel = { unref: () => {} };
+  let idImpitErr;
+  try {
+    await launchIdentityCheckBrowser({
+      executablePath: exe,
+      url: "https://check.example",
+      profileDir,
+      deps: {
+        fork: () => {
+          queueMicrotask(() =>
+            idChild.emit("message", {
+              type: "error",
+              code: "impit_install_failed",
+              status: 503,
+              message: `impit EACCES at ${dir}`,
+            }),
+          );
+          return idChild;
+        },
+      },
+    });
+  } catch (caught) {
+    idImpitErr = caught;
+  }
+  expect(idImpitErr).toBeInstanceOf(SignInBrowserError);
+  expect(idImpitErr.code).toBe("impit_install_failed");
+  expect(idImpitErr.status).toBe(503);
+  expect(idImpitErr.message).toContain("EACCES");
+  expect(idImpitErr.message).not.toContain(dir);
+});
+
+test("killChild runs taskkill /T /F on win32 with safe fallbacks and skips taskkill on POSIX", async () => {
+  // 1. On win32, spawns taskkill /PID <pid> /T /F with windowsHide: true and falls back on exit.
+  const spawnCalls = [];
+  let directKills = 0;
+  let killerEmitter;
+  const winChild = {
+    pid: 4321,
+    exitCode: null,
+    signalCode: null,
+    kill() {
+      directKills += 1;
+    },
+  };
+  let unrefCount = 0;
+  killChild(winChild, {
+    platform: "win32",
+    spawnImpl(cmd, args, opts) {
+      spawnCalls.push({ cmd, args, opts });
+      killerEmitter = new EventEmitter();
+      killerEmitter.unref = () => {
+        unrefCount += 1;
+      };
+      return killerEmitter;
+    },
+  });
+  expect(spawnCalls).toEqual([
+    {
+      cmd: "taskkill",
+      args: ["/PID", "4321", "/T", "/F"],
+      opts: { stdio: "ignore", windowsHide: true },
+    },
+  ]);
+  expect(unrefCount).toBe(1);
+  expect(directKills).toBe(0);
+  killerEmitter.emit("exit", 0);
+  expect(directKills).toBe(1);
+  // Subsequent error event does not double-kill.
+  killerEmitter.emit("error", new Error("ignored"));
+  expect(directKills).toBe(1);
+
+  // 2. Synchronous spawn throw never propagates and falls back directly to child.kill().
+  let throwKills = 0;
+  expect(() =>
+    killChild(
+      {
+        pid: 4322,
+        exitCode: null,
+        signalCode: null,
+        kill() {
+          throwKills += 1;
+        },
+      },
+      {
+        platform: "win32",
+        spawnImpl() {
+          throw new Error("ENOENT taskkill");
+        },
+      },
+    ),
+  ).not.toThrow();
+  expect(throwKills).toBe(1);
+
+  // 3. On POSIX (linux / darwin), taskkill is never invoked and child.kill() runs immediately.
+  let posixSpawns = 0;
+  let posixKills = 0;
+  for (const plat of ["linux", "darwin"]) {
+    killChild(
+      {
+        pid: 4323,
+        exitCode: null,
+        signalCode: null,
+        kill() {
+          posixKills += 1;
+        },
+      },
+      {
+        platform: plat,
+        spawnImpl() {
+          posixSpawns += 1;
+          return new EventEmitter();
+        },
+      },
+    );
+  }
+  expect(posixSpawns).toBe(0);
+  expect(posixKills).toBe(2);
+
+  // 4. End-to-end: launchSignInBrowser timeout on win32 invokes taskkill /PID <pid> /T /F.
+  const dir = await tempDir();
+  const exe = join(dir, "camoufox.exe");
+  await writeFile(exe, "exe");
+  const hangingChild = new EventEmitter();
+  hangingChild.pid = 7788;
+  hangingChild.exitCode = null;
+  hangingChild.signalCode = null;
+  hangingChild.kill = () => {};
+  const timeoutSpawns = [];
+  await expect(
+    launchSignInBrowser({
+      executablePath: exe,
+      url: "about:blank",
+      profileDir: join(dir, "p"),
+      purpose: "account",
+      platform: "win32",
+      timeoutMs: 25,
+      deps: {
+        fork: () => hangingChild,
+        spawn: (cmd, args, opts) => {
+          timeoutSpawns.push({ cmd, args, opts });
+          const k = new EventEmitter();
+          k.unref = () => {};
+          return k;
+        },
+      },
+    }),
+  ).rejects.toMatchObject({ code: "launch_timeout", status: 504 });
+  expect(timeoutSpawns).toEqual([
+    {
+      cmd: "taskkill",
+      args: ["/PID", "7788", "/T", "/F"],
+      opts: { stdio: "ignore", windowsHide: true },
+    },
+  ]);
 });
