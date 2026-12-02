@@ -161,3 +161,19 @@ test("startup backfill visits each account provider once and isolates account-re
   });
   expect(await registration.backfill()).toMatchObject({ ok: false, reason: "accounts_unreadable", results: [] });
 });
+
+test("boolean MAGPIE_CLI env flag is ignored and does not execute '1' as the binary", async () => {
+  await withConfig([{ id: "qoder", hidden: true }], async ({ file, env }) => {
+    const calls = [];
+    const registration = createProviderRegistration({
+      env: { ...env, MAGPIE_CLI: "1" },
+      file,
+      execFile: cliFake(calls),
+    });
+    const result = await registration.ensure("qoder");
+    expect(result).toMatchObject({ provider: "qoder", ok: true, action: "added" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].file).not.toBe("1");
+    expect(calls[0].file).toMatch(/magpie(\.(?:com|exe))?$/i);
+  });
+});
