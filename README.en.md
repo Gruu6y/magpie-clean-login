@@ -327,7 +327,7 @@ All `/api/*` routes require `x-clean-login-token: <token>`, and **state-changing
   - `GET /api/proxy-score?wait=<ms>` (`POST /api/proxies/:id/score`, `POST /api/proxy-score/cancel`)
   - `GET /api/environment/job?wait=<ms>` (`POST /api/environment/prepare`, `POST /api/environment/cancel`)
   - `GET /api/accounts/:provider/:key/check?wait=<ms>` (`POST /api/accounts/:provider/:key/check`, `POST .../check/cancel`)
-- **Other read/write routes:** `/api/proxies` (plus `/api/proxies/bulk`, `/api/proxies/:id/test`, `/api/proxies/test-all`), `/api/accounts` (plus `/import/plan`, `/import`, `/prune`, `/hosting`, `/:provider/:key/exit`, `/:provider/:key/browser`, `/:provider/:key/hosting`), `/api/assets` (plus `/api/assets/:id`), `/api/market/install`, `/api/report`.
+- **Other read/write routes:** `/api/proxies` (plus `/api/proxies/bulk`, `POST /api/proxies/:id/test`; CLI `proxies test-all` orchestrates `GET /api/proxies` + per-proxy `POST /api/proxies/:id/test` client-side), `/api/accounts` (plus `/import/plan`, `/import`, `/prune`, `/hosting`, `/:provider/:key/exit`, `/:provider/:key/browser`, `/:provider/:key/hosting`), `/api/assets` (plus `/api/assets/:id`), `/api/market/install`, `/api/report`.
 - **Concurrency guardrail:** Only one sign-in / check / renewal job may run at a time; conflicts return `409`. Run `bun bin/clean-login.mjs help` for full CLI help.
 
 <a id="troubleshooting"></a>

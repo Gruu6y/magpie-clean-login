@@ -327,7 +327,7 @@ bun bin/clean-login.mjs score cancel
   - `GET /api/proxy-score?wait=<ms>`（启动 `POST /api/proxies/:id/score`，取消 `POST /api/proxy-score/cancel`）
   - `GET /api/environment/job?wait=<ms>`（启动 `POST /api/environment/prepare`，取消 `POST /api/environment/cancel`）
   - `GET /api/accounts/:provider/:key/check?wait=<ms>`（启动 `POST /api/accounts/:provider/:key/check`，取消 `POST .../check/cancel`）
-- **其他读写路由**：`/api/proxies`（及 `/api/proxies/bulk`、`/api/proxies/:id/test`、`/api/proxies/test-all`）、`/api/accounts`（及 `/import/plan`、`/import`、`/prune`、`/hosting`、`/:provider/:key/exit`、`/:provider/:key/browser`、`/:provider/:key/hosting`）、`/api/assets`（及 `/api/assets/:id`）、`/api/market/install`、`/api/report`。
+- **其他读写路由**：`/api/proxies`（及 `/api/proxies/bulk`、`POST /api/proxies/:id/test`；CLI `proxies test-all` 在客户端组合调用 `GET /api/proxies` + 逐条 `POST /api/proxies/:id/test`）、`/api/accounts`（及 `/import/plan`、`/import`、`/prune`、`/hosting`、`/:provider/:key/exit`、`/:provider/:key/browser`、`/:provider/:key/hosting`）、`/api/assets`（及 `/api/assets/:id`）、`/api/market/install`、`/api/report`。
 - **并发护栏**：同一时间只允许 1 个登录 / 检测 / 续期任务运行，冲突时返回 `409`。完整 CLI 帮助请跑 `bun bin/clean-login.mjs help`。
 
 <a id="troubleshooting"></a>
