@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { impitBindingTarget } from "../lib/impit-native.mjs";
-import { makeHarness } from "./fixtures/impit-heal-harness.mjs";
+import { makeBrokenTree, makeHarness, resolveImpitSource } from "./fixtures/impit-heal-harness.mjs";
 
 const REPO = join(import.meta.dir, "..");
 const TARGET = impitBindingTarget();
@@ -63,7 +63,10 @@ afterEach(() => {
 // check the healer performs). Returns null only when the network is
 // unavailable, in which case the test skips with a named reason.
 async function realBindingBytes() {
+  const impitDir = resolveImpitSource();
   const candidates = [
+    join(impitDir, "..", TARGET.pkg, BINARY_NAME),
+    join(impitDir, BINARY_NAME),
     join(REPO, "node_modules", TARGET.pkg, BINARY_NAME),
     join(REPO, "node_modules", "impit", BINARY_NAME),
   ];
@@ -125,7 +128,7 @@ test("a binding-less install reproduces the impit error and the sandboxed loader
   // The real impit package, WITHOUT its optional binding — the post-upgrade
   // state the issue reports. Any pre-existing platform binding directory is
   // deliberately absent too.
-  cpSync(join(REPO, "node_modules", "impit"), join(modules, "impit"), { recursive: true });
+  cpSync(resolveImpitSource(), join(modules, "impit"), { recursive: true });
   // A minimal camoufox whose index statically imports impit, exactly like
   // camoufox@0.5.9's ip.js does at module-evaluation time.
   mkdirSync(join(modules, "camoufox"), { recursive: true });
@@ -149,7 +152,7 @@ export const INSTALL_DIR = "sandbox";
   // is no longer exercising the missing-binding state.
   const bare = await runBun(
     ["-e", `import(${JSON.stringify(pathToFileURL(join(modules, "camoufox", "index.js")).href)}).then(() => console.log("UNEXPECTED-OK")).catch((e) => { console.log("IMPORT-FAILED"); console.log(e.message.split("\\n")[1]?.trim() ?? e.message); process.exit(3); });`],
-    { cwd: root, timeout: 60_000, env: { ...process.env, CLEAN_LOGIN_IMPIT_REGISTRY: "" } },
+    { cwd: root, timeout: 60_000, env: { ...process.env, HOME: sandbox, CLEAN_LOGIN_IMPIT_REGISTRY: "" } },
   );
   expect(bare.stdout).toContain("IMPORT-FAILED");
   expect(bare.stdout).toContain("impit couldn't load native bindings");
@@ -175,7 +178,7 @@ export const INSTALL_DIR = "sandbox";
     {
       cwd: root,
       timeout: 90_000,
-      env: { ...process.env, CLEAN_LOGIN_IMPIT_REGISTRY: registry.base, LOCALAPPDATA: sandbox, XDG_CACHE_HOME: sandbox },
+      env: { ...process.env, HOME: sandbox, CLEAN_LOGIN_IMPIT_REGISTRY: registry.base, LOCALAPPDATA: sandbox, XDG_CACHE_HOME: sandbox },
     },
   );
   if (healed.status !== 0) console.log(`heal subprocess stderr: ${healed.stderr}`);
@@ -202,7 +205,7 @@ test("a failed heal surfaces as a named ImpitNativeError and does not poison the
   for (const file of ["camoufox-loader.mjs", "impit-native.mjs"]) {
     cpSync(join(REPO, "lib", file), join(lib, file));
   }
-  cpSync(join(REPO, "node_modules", "impit"), join(modules, "impit"), { recursive: true });
+  cpSync(resolveImpitSource(), join(modules, "impit"), { recursive: true });
   mkdirSync(join(modules, "camoufox"), { recursive: true });
   writeFileSync(join(modules, "camoufox", "package.json"), JSON.stringify({ name: "camoufox", version: "0.5.9", type: "module", main: "index.js" }));
   writeFileSync(join(modules, "camoufox", "index.js"), `import { Impit } from "impit"; export const ok = true;`);
@@ -236,10 +239,18 @@ test("a failed heal surfaces as a named ImpitNativeError and does not poison the
   const result = await runBun(["-e", script], {
     cwd: root,
     timeout: 90_000,
-    env: { ...process.env, LOCALAPPDATA: sandbox, XDG_CACHE_HOME: sandbox },
+    env: { ...process.env, HOME: sandbox, LOCALAPPDATA: sandbox, XDG_CACHE_HOME: sandbox },
   });
   if (result.status !== 0) console.log(`retry subprocess stderr: ${result.stderr}`);
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("FIRST-FAILED ImpitNativeError impit_registry_unreachable");
   expect(result.stdout).toContain("SECOND-OK true");
 }, 120_000);
+
+test("impit-heal-harness resolves impit via module resolution even without a local worktree node_modules path", () => {
+  const missingLocal = join(harness.makeWorkdir("cl-no-nm-"), "node_modules", "impit");
+  const resolved = resolveImpitSource(missingLocal);
+  expect(existsSync(join(resolved, "package.json"))).toBe(true);
+  const { impitRoot } = makeBrokenTree(harness, missingLocal);
+  expect(existsSync(join(impitRoot, "package.json"))).toBe(true);
+});

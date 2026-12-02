@@ -3,8 +3,9 @@
 // sandbox root so the host's real ~/.config/magpie is never touched.
 //
 // Exports pure helpers (`parseArgs`, `collectHostDiagnostics`,
-// `verifyWkWebViewReport`, `runSymlinkMatrix`) so cross-platform unit tests can
-// import and verify them without starting browsers or needing macOS.
+// `verifyWkWebViewReport`, `verifySystemFontProbe`, `runSymlinkMatrix`) so
+// cross-platform unit tests can import and verify them without starting
+// browsers or needing macOS.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -207,6 +208,25 @@ export function verifyWkWebViewReport(report) {
   return { ok: true, checked: REQUIRED_WKWEBVIEW_SCENARIOS.length };
 }
 
+export function verifySystemFontProbe(fontProbe) {
+  if (!fontProbe || typeof fontProbe !== "object") {
+    throw new Error("System font probe result must be an object");
+  }
+  const failures = [];
+  if (fontProbe.latinDetected !== true) {
+    failures.push("system Latin font width delta check failed");
+  }
+  if (fontProbe.cjkDetected !== true) {
+    failures.push("system CJK font glyph/width check failed");
+  }
+  if (failures.length > 0) {
+    throw new Error(
+      `System font probe failed (${failures.join("; ")}): ${JSON.stringify(fontProbe)}`,
+    );
+  }
+  return { ok: true };
+}
+
 export async function runSymlinkMatrix({ baseDir, foreignBaseDir = process.cwd() }) {
   const { CamoufoxSandboxError, ensureDarwinInstallSymlink, isInsideSandbox } = await import(
     "../lib/camoufox-loader.mjs"
@@ -363,7 +383,7 @@ async function main() {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
 
-  const preExistingCacheLink = collectHostDiagnostics({ sandboxDir: browserDir }).cacheLink;
+  const hostHomeBefore = process.env.HOME ?? homedir();
 
   // Point every runtime env var into the sandbox BEFORE dynamically importing
   // server/identity/launcher modules so nothing reads real user directories.
@@ -382,7 +402,6 @@ async function main() {
   const report = {
     startedAt: new Date().toISOString(),
     args,
-    preExistingCacheLink,
     stages: {},
     diagnostics: null,
   };
@@ -399,7 +418,7 @@ async function main() {
       { ensureIdentity },
       { openSignInBrowser, launchSignInBrowser },
       { findExecutable, fingerprintModelDir },
-      { isInsideSandbox },
+      { isInsideSandbox, withCamoufoxCacheDir },
     ] = await Promise.all([
       import("../lib/server.mjs"),
       import("../lib/account-identity.mjs"),
@@ -408,13 +427,35 @@ async function main() {
       import("../lib/camoufox-loader.mjs"),
     ]);
 
-    // Stage 1: Real-filesystem darwin symlink matrix (all inside isolated homes)
+    // Stage 1: Verify darwin $HOME redirect stays isolated without touching ~/Library/Caches/camoufox
     const t1 = Date.now();
-    report.stages.symlinkMatrix = await runSymlinkMatrix({
-      baseDir: join(sandboxRoot, "symlink-matrix"),
-      foreignBaseDir: artifactsDir,
-    });
-    report.stages.symlinkMatrix.durationMs = Date.now() - t1;
+    const isolatedHome = join(sandboxRoot, "isolated-home");
+    const isolatedSandbox = join(sandboxRoot, "isolated-sandbox");
+    mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
+    mkdirSync(isolatedSandbox, { recursive: true, mode: 0o700 });
+    const probeEnv = { HOME: isolatedHome };
+    let seenHomeDuringImport = null;
+    await withCamoufoxCacheDir(
+      isolatedSandbox,
+      async () => {
+        seenHomeDuringImport = probeEnv.HOME;
+      },
+      { env: probeEnv, platform: "darwin" },
+    );
+    assert.equal(seenHomeDuringImport, isolatedSandbox, "withCamoufoxCacheDir must redirect HOME during import");
+    assert.equal(probeEnv.HOME, isolatedHome, "withCamoufoxCacheDir must restore HOME after import");
+    assert.equal(
+      existsSync(join(isolatedHome, "Library", "Caches", "camoufox")),
+      false,
+      "withCamoufoxCacheDir must not touch ~/Library/Caches/camoufox",
+    );
+    report.stages.darwinHomeSandbox = {
+      ok: true,
+      durationMs: Date.now() - t1,
+      homeRedirected: true,
+      homeRestored: true,
+      globalCacheTouched: false,
+    };
 
     // Stage 2: Live server + real /api/environment/prepare (darwin:arm64 slim + fpgen)
     const t2 = Date.now();
@@ -482,13 +523,17 @@ async function main() {
     const executablePath = await findExecutable(browserDir, "darwin");
     assert.ok(executablePath, "darwin Camoufox executable must be found");
     assert.equal(isInsideSandbox(executablePath, browserDir), true, `executable escaped sandbox: ${executablePath}`);
-
-    const realCachePath = join(homedir(), "Library", "Caches", "camoufox");
-    assert.equal(lstatSync(realCachePath).isSymbolicLink(), true, "~/Library/Caches/camoufox must be a symlink");
     assert.equal(
-      realpathSync(realCachePath),
-      realpathSync(join(browserDir, "camoufox")),
-      "~/Library/Caches/camoufox must resolve inside sandbox browserDir",
+      process.env.HOME ?? homedir(),
+      hostHomeBefore,
+      "process.env.HOME must be restored to real home after importing camoufox",
+    );
+
+    const hostCacheAfter = collectHostDiagnostics({ env: sandboxEnv, sandboxDir: browserDir }).cacheLink;
+    assert.equal(
+      hostCacheAfter.realpath ? isInsideSandbox(hostCacheAfter.realpath, sandboxRoot) : false,
+      false,
+      `~/Library/Caches/camoufox must never be hijacked into sandboxRoot: ${JSON.stringify(hostCacheAfter)}`,
     );
 
     report.stages.environmentPrepare = {
@@ -502,6 +547,7 @@ async function main() {
       checksumVerified: envStatus.checksumVerified,
       modelVerified: envStatus.modelVerified,
       executableInsideSandbox: true,
+      hostCacheUntouched: true,
     };
 
     // Local test page for Camoufox headless + headed runs
@@ -555,17 +601,93 @@ async function main() {
         } catch {
           parsed = null;
         }
+
+        // Real system font probe: Canvas 2D measureText width & glyph ink-height
+        // deltas prove macOS Latin and CJK system fonts actually render instead
+        // of collapsing to a single fallback or .notdef tofu boxes.
+        const canvas = document.createElement("canvas");
+        const ctx = canvas.getContext("2d");
+        const measure = (font, text) => {
+          ctx.font = font;
+          const m = ctx.measureText(text);
+          const inkHeight =
+            Number.isFinite(m.actualBoundingBoxAscent) &&
+            Number.isFinite(m.actualBoundingBoxDescent)
+              ? m.actualBoundingBoxAscent + m.actualBoundingBoxDescent
+              : null;
+          return { width: m.width, inkHeight };
+        };
+
+        const latinSample = "mmmmmmmmmmlliWWii0123456789CleanLogin";
+        const cjkSample = "干净登录测试字体一二三四五六七八九十永国龍";
+
+        const monoLatin = measure("48px monospace", latinSample);
+        const sansLatin = measure("48px sans-serif", latinSample);
+        const helvetica = measure("48px 'Helvetica Neue', monospace", latinSample);
+        const georgia = measure("48px 'Georgia', monospace", latinSample);
+
+        const monoCjk = measure("48px monospace", cjkSample);
+        const pingFangCjk = measure("48px 'PingFang SC', monospace", cjkSample);
+        const hiraginoCjk = measure("48px 'Hiragino Sans GB', monospace", cjkSample);
+
+        // "一" is a thin horizontal stroke whereas "永" fills the em box;
+        // missing CJK fonts render identical .notdef tofu boxes (delta ~ 0).
+        const cjkThin = measure("48px 'PingFang SC', 'Hiragino Sans GB', sans-serif", "一");
+        const cjkFull = measure("48px 'PingFang SC', 'Hiragino Sans GB', sans-serif", "永");
+
+        const latinDeltaHelvetica = Math.abs(helvetica.width - monoLatin.width);
+        const latinDeltaSans = Math.abs(sansLatin.width - monoLatin.width);
+        const latinDeltaGeorgia = Math.abs(georgia.width - monoLatin.width);
+        const cjkDeltaPingFang = Math.abs(pingFangCjk.width - monoCjk.width);
+        const cjkDeltaHiragino = Math.abs(hiraginoCjk.width - monoCjk.width);
+        const cjkInkHeightDelta =
+          cjkThin.inkHeight !== null && cjkFull.inkHeight !== null
+            ? cjkFull.inkHeight - cjkThin.inkHeight
+            : null;
+
+        const fontProbe = {
+          latinDetected:
+            latinDeltaHelvetica > 1 || latinDeltaSans > 1 || latinDeltaGeorgia > 1,
+          cjkDetected:
+            cjkFull.width > 0 &&
+            (cjkInkHeightDelta !== null
+              ? cjkInkHeightDelta > 5
+              : cjkDeltaPingFang > 1 || cjkDeltaHiragino > 1),
+          documentFontsCheck: {
+            helveticaNeue: Boolean(document.fonts?.check?.("16px 'Helvetica Neue'")),
+            pingFangSc: Boolean(document.fonts?.check?.("16px 'PingFang SC'")),
+          },
+          metrics: {
+            monoLatinWidth: monoLatin.width,
+            sansLatinWidth: sansLatin.width,
+            helveticaWidth: helvetica.width,
+            georgiaWidth: georgia.width,
+            latinDeltaHelvetica,
+            latinDeltaSans,
+            latinDeltaGeorgia,
+            monoCjkWidth: monoCjk.width,
+            pingFangCjkWidth: pingFangCjk.width,
+            hiraginoCjkWidth: hiraginoCjk.width,
+            cjkDeltaPingFang,
+            cjkDeltaHiragino,
+            cjkThinInkHeight: cjkThin.inkHeight,
+            cjkFullInkHeight: cjkFull.inkHeight,
+            cjkInkHeightDelta,
+          },
+        };
+
         return {
           userAgent: navigator.userAgent,
           platform: navigator.platform,
           title: document.title,
           probeOk: probeEl?.dataset?.ok === "true" && parsed?.ok === true,
-          fontsCount: document.fonts?.size ?? 0,
+          fontProbe,
           text: document.getElementById("headline")?.textContent ?? "",
         };
       });
       assert.equal(headlessEval.probeOk, true, `headless DOM probe failed: ${JSON.stringify(headlessEval)}`);
       assert.equal(headlessEval.title, "Clean Login Mac E2E");
+      verifySystemFontProbe(headlessEval.fontProbe);
       const headlessShot = join(artifactsDir, "camoufox-headless.png");
       await headlessHandle.page.screenshot({ path: headlessShot });
       const shotBytes = statSync(headlessShot).size;
@@ -785,27 +907,6 @@ async function main() {
       writeFileSync(join(artifactsDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`, "utf8");
     } catch {
       // Best-effort diagnostics write.
-    }
-
-    // Leave the runner's ~/Library/Caches/camoufox clean if it didn't exist before
-    // and now points into our temporary sandboxRoot.
-    if (!preExistingCacheLink.exists && !preExistingCacheLink.isSymbolicLink) {
-      const realCachePath = join(homedir(), "Library", "Caches", "camoufox");
-      try {
-        if (lstatSync(realCachePath).isSymbolicLink()) {
-          const target = readlinkSync(realCachePath);
-          const resolvedSandbox = safeRealpath(sandboxRoot) ?? resolve(sandboxRoot);
-          const resolvedTarget = safeRealpath(target) ?? resolve(target);
-          if (
-            resolvedTarget === resolvedSandbox ||
-            resolvedTarget.startsWith(`${resolvedSandbox}/`)
-          ) {
-            rmSync(realCachePath, { force: true });
-          }
-        }
-      } catch {
-        // Ignore cleanup errors.
-      }
     }
 
     rmSync(sandboxRoot, { recursive: true, force: true });
