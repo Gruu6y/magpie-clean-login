@@ -5,16 +5,20 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  DEFAULT_SCREEN_CONSTRAINTS,
   IDENTITY_FILE,
   accountDir,
   accountProfileDir,
   camoufoxOs,
   decodeSegment,
   ensureIdentity,
+  normalizeWebglConfig,
   readIdentity,
   removeAccountDir,
   requireFingerprintModel,
+  rotateIdentity,
   safeSegment,
+  webglTargetOs,
 } from "../lib/account-identity.mjs";
 import { readFingerprintSummary } from "../lib/account-summary.mjs";
 
@@ -324,4 +328,149 @@ test("requireFingerprintModel points fpgen at the plugin's model directory", asy
   });
   expect(resolved).toBe(modelDir);
   expect(set).toEqual([modelDir]);
+});
+
+test("screen constraints cap fingerprint draws at 1920x1080 and webgl helpers normalize cleanly", () => {
+  expect(DEFAULT_SCREEN_CONSTRAINTS).toEqual({ maxWidth: 1920, maxHeight: 1080 });
+  expect(webglTargetOs({ navigator: { platform: "Win32" } })).toBe("win");
+  expect(webglTargetOs({ navigator: { platform: "MacIntel" } })).toBe("mac");
+  expect(webglTargetOs({ navigator: { platform: "Linux x86_64" } })).toBe("lin");
+  expect(normalizeWebglConfig({ vendor: "NVIDIA", renderer: "RTX 4090" })).toEqual({
+    vendor: "NVIDIA",
+    renderer: "RTX 4090",
+  });
+  expect(
+    normalizeWebglConfig({ "webGl:vendor": "Intel", "webGl:renderer": "Iris Xe" }),
+  ).toEqual({ vendor: "Intel", renderer: "Iris Xe" });
+  expect(normalizeWebglConfig(["AMD", "Radeon RX"])).toEqual({
+    vendor: "AMD",
+    renderer: "Radeon RX",
+  });
+  expect(normalizeWebglConfig({ vendor: "  ", renderer: "X" })).toBeNull();
+  expect(normalizeWebglConfig(null)).toBeNull();
+});
+
+test("ensureIdentity persists pinned webgl_config and canvas_noise once and reuses them without re-sampling", async () => {
+  const dir = await tempDir();
+  const sampleCalls = [];
+  const sampleWebgl = async (args) => {
+    sampleCalls.push(args);
+    return { vendor: "NVIDIA", renderer: "ANGLE (NVIDIA, GeForce RTX 3060)" };
+  };
+
+  const first = await ensureIdentity(dir, {
+    generate: async () => ({
+      navigator: { platform: "Win32", hardwareConcurrency: 12 },
+      screen: { width: 1920, height: 1080 },
+    }),
+    sampleWebgl,
+  });
+
+  expect(first.created).toBe(true);
+  expect(first.identity.webgl_config).toEqual({
+    vendor: "NVIDIA",
+    renderer: "ANGLE (NVIDIA, GeForce RTX 3060)",
+  });
+  expect(first.identity.canvas_noise).toBe(true);
+  expect(sampleCalls).toHaveLength(1);
+  expect(sampleCalls[0].targetOs).toBe("win");
+  expect(sampleCalls[0].width).toBe(1920);
+  expect(sampleCalls[0].height).toBe(1080);
+  expect(sampleCalls[0].cores).toBe(12);
+
+  const second = await ensureIdentity(dir, {
+    generate: async () => {
+      throw new Error("must not redraw");
+    },
+    sampleWebgl: async () => {
+      throw new Error("must not resample");
+    },
+  });
+  expect(second.created).toBe(false);
+  expect(second.identity).toEqual(first.identity);
+});
+
+test("pre-v0.3.0 identity.json without webgl_config loads cleanly and backfills lazily without rotating", async () => {
+  const dir = await tempDir();
+  const legacyPin = {
+    navigator: { platform: "MacIntel", hardwareConcurrency: 10, userAgent: "UA-1" },
+    screen: { width: 1440, height: 900 },
+    legacyMarker: "keep-me",
+  };
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, IDENTITY_FILE), `${JSON.stringify(legacyPin, null, 2)}\n`);
+
+  // Plain readIdentity stays read-only and never crashes on legacy pins.
+  expect(await readIdentity(dir)).toEqual(legacyPin);
+
+  // ensureIdentity on legacy pin without model installed loads gracefully without throwing.
+  const prevBrowserDir = process.env.MAGPIE_CLEAN_LOGIN_BROWSER_DIR;
+  process.env.MAGPIE_CLEAN_LOGIN_BROWSER_DIR = await tempDir();
+  try {
+    const graceful = await ensureIdentity(dir);
+    expect(graceful.created).toBe(false);
+    expect(graceful.identity).toEqual(legacyPin);
+  } finally {
+    if (prevBrowserDir === undefined) delete process.env.MAGPIE_CLEAN_LOGIN_BROWSER_DIR;
+    else process.env.MAGPIE_CLEAN_LOGIN_BROWSER_DIR = prevBrowserDir;
+  }
+
+  // Lazy backfill via readIdentity({ backfill: true, sampleWebgl }) persists webgl_config + canvas_noise
+  // while keeping the existing main fingerprint untouched.
+  const backfilled = await readIdentity(dir, {
+    backfill: true,
+    sampleWebgl: async ({ targetOs, width, height }) => {
+      expect(targetOs).toBe("mac");
+      expect(width).toBe(1440);
+      expect(height).toBe(900);
+      return { vendor: "Apple", renderer: "Apple M2" };
+    },
+  });
+  expect(backfilled.legacyMarker).toBe("keep-me");
+  expect(backfilled.navigator).toEqual(legacyPin.navigator);
+  expect(backfilled.webgl_config).toEqual({ vendor: "Apple", renderer: "Apple M2" });
+  expect(backfilled.canvas_noise).toBe(true);
+  expect(await readIdentity(dir)).toEqual(backfilled);
+
+  // ensureIdentity lazy backfill also handles missing webgl_config cleanly on a fresh legacy file.
+  const dir2 = await tempDir();
+  await mkdir(dir2, { recursive: true });
+  await writeFile(join(dir2, IDENTITY_FILE), `${JSON.stringify(legacyPin)}\n`);
+  const ensured = await ensureIdentity(dir2, {
+    sampleWebgl: async () => ({ vendor: "Apple", renderer: "Apple M3" }),
+  });
+  expect(ensured.created).toBe(false);
+  expect(ensured.identity.legacyMarker).toBe("keep-me");
+  expect(ensured.identity.webgl_config).toEqual({ vendor: "Apple", renderer: "Apple M3" });
+  expect(ensured.identity.canvas_noise).toBe(true);
+});
+
+test("rotateIdentity draws both a fresh fingerprint and a fresh webgl_config", async () => {
+  const dir = await tempDir();
+  let drawCount = 0;
+  let sampleCount = 0;
+  const generate = async () => {
+    drawCount += 1;
+    return {
+      navigator: { platform: "Linux x86_64", hardwareConcurrency: 8 },
+      screen: { width: 1600, height: 900 },
+      draw: drawCount,
+    };
+  };
+  const sampleWebgl = async () => {
+    sampleCount += 1;
+    return { vendor: `Vendor-${sampleCount}`, renderer: `Renderer-${sampleCount}` };
+  };
+
+  const first = await ensureIdentity(dir, { generate, sampleWebgl });
+  const rotated = await rotateIdentity(dir, { generate, sampleWebgl });
+  expect(rotated.clearedProfile).toBe(true);
+  expect(rotated.identity.draw).toBe(2);
+  expect(rotated.identity.webgl_config).toEqual({
+    vendor: "Vendor-2",
+    renderer: "Renderer-2",
+  });
+  expect(rotated.identity.webgl_config).not.toEqual(first.identity.webgl_config);
+  expect(rotated.identity.canvas_noise).toBe(true);
+  expect(await readIdentity(dir)).toEqual(rotated.identity);
 });

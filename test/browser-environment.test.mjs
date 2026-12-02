@@ -14,15 +14,20 @@ import {
   ENVIRONMENT_STATES,
   EXECUTABLE_ENV,
   EnvironmentError,
+  GEOIP_MMDB_NAME,
+  GEOIP_PROXY_ENV,
+  GEOIP_URL_ENV,
   MODEL_DIR_NAME,
   MODEL_DOWNLOAD_BYTES,
   MODEL_EXTRACTED_BYTES,
   MODEL_STAMP_FILE,
   createEnvironmentManager,
+  defaultGeoipInstaller,
   defaultInstaller,
   defaultModelInstaller,
   directoryBytes,
   findExecutable,
+  geoipMmdbPath,
   isFingerprintModelInstalled,
   impitFailureMessage,
   platformAsset,
@@ -827,4 +832,178 @@ test("prepare() preserves ImpitNativeError code and actionable message in job().
   expect(job2.error.code).toBe("impit_install_failed");
   expect(job2.error.message).toContain("EACCES");
   expect(job2.error.message).not.toContain("/private/users/bob");
+});
+
+test("geoipMmdbPath targets the sandboxed camoufox geoip/mmdb path per platform", async () => {
+  const root = await tempRoot();
+  expect(geoipMmdbPath(root, "win32")).toBe(
+    join(root, "camoufox", "camoufox", "Cache", "geoip", "mmdb", GEOIP_MMDB_NAME),
+  );
+  expect(geoipMmdbPath(root, "linux")).toBe(
+    join(root, "camoufox", "geoip", "mmdb", GEOIP_MMDB_NAME),
+  );
+  expect(geoipMmdbPath(root, "darwin")).toBe(
+    join(root, "camoufox", "geoip", "mmdb", GEOIP_MMDB_NAME),
+  );
+});
+
+test("defaultGeoipInstaller pre-provisions and verifies zipped MMDB with optional proxy", async () => {
+  const root = await tempRoot();
+  const { default: AdmZip } = await import("adm-zip");
+  const zip = new AdmZip();
+  const fakeMmdb = Buffer.from("fake-mmdb-binary-payload-v1");
+  zip.addFile("nested/GeoLite2-City.mmdb", fakeMmdb);
+  const zipBuffer = zip.toBuffer();
+
+  const fetchCalls = [];
+  const result = await defaultGeoipInstaller({
+    dir: root,
+    platform: "linux",
+    env: {
+      [GEOIP_URL_ENV]: "https://mirror.example.test/geoip.zip",
+      [GEOIP_PROXY_ENV]: "http://127.0.0.1:8080",
+    },
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return new Response(zipBuffer, { status: 200 });
+    },
+    verify: async (mmdbPath) => {
+      let content;
+      try {
+        content = await readFile(mmdbPath);
+      } catch {
+        return { verified: false, bytes: 0, error: "geoip_missing" };
+      }
+      return content.equals(fakeMmdb)
+        ? { verified: true, bytes: content.length, mtimeMs: Date.now(), buildAgeDays: 1 }
+        : { verified: false, bytes: content.length, error: "mismatch" };
+    },
+  });
+
+  const expectedPath = geoipMmdbPath(root, "linux");
+  expect(fetchCalls).toHaveLength(1);
+  expect(fetchCalls[0].url).toBe("https://mirror.example.test/geoip.zip");
+  expect(fetchCalls[0].init.proxy).toBe("http://127.0.0.1:8080");
+  expect(result).toEqual({
+    geoipInstalled: true,
+    geoipVerified: true,
+    geoipPath: expectedPath,
+    geoipBytes: fakeMmdb.length,
+    geoipStatus: "ready",
+    geoipError: null,
+    downloaded: true,
+  });
+  expect(await readFile(expectedPath)).toEqual(fakeMmdb);
+
+  // Repeat call sees fresh verified MMDB on disk and skips downloading again.
+  const cached = await defaultGeoipInstaller({
+    dir: root,
+    platform: "linux",
+    fetchImpl: async () => {
+      throw new Error("should not re-download fresh MMDB");
+    },
+    verify: async (mmdbPath) => {
+      const content = await readFile(mmdbPath);
+      return { verified: true, bytes: content.length, mtimeMs: Date.now(), buildAgeDays: 1 };
+    },
+  });
+  expect(cached.downloaded).toBe(false);
+  expect(cached.geoipVerified).toBe(true);
+});
+
+test("prepare() reports verified GeoIP status on success and stays non-fatal if GeoIP download fails", async () => {
+  const rootOk = await tempRoot();
+  const exeOk = join(rootOk, "camoufox.exe");
+  await writeFile(exeOk, "exe");
+  const modelDirOk = join(rootOk, MODEL_DIR_NAME);
+  await mkdir(modelDirOk, { recursive: true });
+  await writeFile(join(modelDirOk, "values.dat.zst"), "model");
+  const mmdbOk = geoipMmdbPath(rootOk, "win32");
+
+  const okManager = createEnvironmentManager({
+    root: rootOk,
+    env: {},
+    platform: "win32",
+    arch: "x64",
+    freeBytes: requiredDiskBytes("win32", "x64") + 1,
+    installer: async () => ({
+      version: BROWSER_VERSION,
+      executablePath: exeOk,
+      bytes: 100,
+      checksumVerified: true,
+    }),
+    modelInstaller: async () => ({
+      modelDir: modelDirOk,
+      modelBytes: 5,
+      modelVerified: true,
+    }),
+    geoipInstaller: async ({ onProgress }) => {
+      onProgress?.({ phase: "geoip", receivedBytes: 12, totalBytes: 12 });
+      await mkdir(join(mmdbOk, ".."), { recursive: true });
+      await writeFile(mmdbOk, "valid-mmdb");
+      return {
+        geoipInstalled: true,
+        geoipVerified: true,
+        geoipPath: mmdbOk,
+        geoipBytes: 10,
+        geoipStatus: "ready",
+        geoipError: null,
+        downloaded: true,
+      };
+    },
+  });
+  await okManager.prepare();
+  await okManager.whenSettled();
+  const okStatus = await okManager.status();
+  expect(okStatus.ready).toBe(true);
+  expect(okStatus.geoipInstalled).toBe(true);
+  expect(okStatus.geoipVerified).toBe(true);
+  expect(okStatus.geoipPath).toBe(mmdbOk);
+  expect(okStatus.geoipStatus).toBe("ready");
+  expect(okStatus.geoipError).toBeNull();
+  expect(okManager.job().geoip).toEqual({
+    status: "ready",
+    installed: true,
+    verified: true,
+    error: null,
+  });
+
+  // Offline / failing GeoIP pre-provision must NOT fail prepare(): browser+model stay ready.
+  const rootOffline = await tempRoot();
+  const exeOff = join(rootOffline, "camoufox.exe");
+  await writeFile(exeOff, "exe");
+  const modelDirOff = join(rootOffline, MODEL_DIR_NAME);
+  await mkdir(modelDirOff, { recursive: true });
+  await writeFile(join(modelDirOff, "values.dat.zst"), "model");
+
+  const offlineManager = createEnvironmentManager({
+    root: rootOffline,
+    env: {},
+    platform: "win32",
+    arch: "x64",
+    freeBytes: requiredDiskBytes("win32", "x64") + 1,
+    installer: async () => ({
+      version: BROWSER_VERSION,
+      executablePath: exeOff,
+      bytes: 100,
+      checksumVerified: true,
+    }),
+    modelInstaller: async () => ({
+      modelDir: modelDirOff,
+      modelBytes: 5,
+      modelVerified: true,
+    }),
+    geoipInstaller: async () => {
+      throw new Error("network down via https://u:secret@proxy.example:8080");
+    },
+  });
+  await offlineManager.prepare();
+  await offlineManager.whenSettled();
+  expect(offlineManager.job().state).toBe("ready");
+  const offStatus = await offlineManager.status();
+  expect(offStatus.ready).toBe(true);
+  expect(offStatus.geoipInstalled).toBe(false);
+  expect(offStatus.geoipVerified).toBe(false);
+  expect(offStatus.geoipStatus).toBe("unavailable");
+  expect(offStatus.geoipError).not.toContain("secret");
 });
