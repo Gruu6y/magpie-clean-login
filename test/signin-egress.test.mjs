@@ -3,11 +3,13 @@
 // No network request is made here. The fetch installed by the module is driven
 // through a recorder that stands in for Bun's fetch, so these tests check the
 // decision (which request gets which proxy) and nothing about the wire.
+import net from "node:net";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import {
   currentSignInEgress,
   isLocalRequest,
   signInProxyUrl,
+  supportsSignInEgress,
   withSignInEgress,
 } from "../lib/signin-egress.mjs";
 
@@ -61,6 +63,10 @@ test("credentials are carried, and escaped", () => {
   );
   // A username without a password still authenticates.
   expect(signInProxyUrl(record({ username: "user" }))).toBe("http://user:@10.1.2.3:18118");
+  // An empty username with a non-empty password still serializes auth.
+  expect(signInProxyUrl(record({ username: "", password }))).toBe(
+    `http://:${encodeURIComponent(password)}@10.1.2.3:18118`,
+  );
 });
 
 test("the dialog's direct option means no proxy at all", () => {
@@ -131,13 +137,67 @@ test("the proxy is in force only while the call runs", async () => {
   expect(calls[0].init?.proxy).toBe("http://10.1.2.3:18118");
 });
 
-test("a record Bun cannot use does not run the call under a wrong exit", async () => {
+test("supportsSignInEgress accepts direct, http/https, and valid socks5, while rejecting socks4 and invalid records", () => {
+  expect(supportsSignInEgress(null)).toBe(true);
+  expect(supportsSignInEgress(undefined)).toBe(true);
+  expect(supportsSignInEgress(record())).toBe(true);
+  expect(supportsSignInEgress(record({ type: "https", port: 8443 }))).toBe(true);
+  expect(supportsSignInEgress(record({ type: "socks5", port: 1080 }))).toBe(true);
+  expect(supportsSignInEgress(record({ type: "socks", port: 1080 }))).toBe(true);
+
+  expect(supportsSignInEgress(record({ type: "socks4" }))).toBe(false);
+  expect(supportsSignInEgress(record({ type: "socks5", host: "" }))).toBe(false);
+  expect(supportsSignInEgress(record({ type: "socks5", port: 0 }))).toBe(false);
+  expect(supportsSignInEgress(record({ host: "" }))).toBe(false);
+  expect(supportsSignInEgress(record({ port: 70000 }))).toBe(false);
+  expect(supportsSignInEgress("10.1.2.3:18118")).toBe(false);
+});
+
+function canConnectTcp(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect(port, "127.0.0.1", () => {
+      sock.destroy();
+      resolve(true);
+    });
+    sock.once("error", () => resolve(false));
+  });
+}
+
+test("unsupported records (socks4 / invalid) do not run under a proxy exit", async () => {
   let ran = false;
-  await withSignInEgress(record({ type: "socks5" }), () => {
+  await withSignInEgress(record({ type: "socks4" }), () => {
     ran = true;
     expect(currentSignInEgress()).toBeUndefined();
   });
   expect(ran).toBe(true);
+});
+
+test("SOCKS5 starts a local bridge for the sign-in scope and closes it on resolve and reject", async () => {
+  let activeUrl;
+  await withSignInEgress(record({ type: "socks5", host: "127.0.0.1", port: 1080 }), async () => {
+    activeUrl = currentSignInEgress();
+    expect(activeUrl).toMatch(/^http:\/\/cl:[0-9a-f]{32}@127\.0\.0\.1:\d+$/);
+    const parsed = new URL(activeUrl);
+    expect(await canConnectTcp(Number(parsed.port))).toBe(true);
+    await fetch("https://vendor.example/socks5-signin");
+    await fetch("http://127.0.0.1:3492/api/proxies");
+  });
+  expect(currentSignInEgress()).toBeUndefined();
+  expect(calls).toHaveLength(2);
+  expect(calls[0].init?.proxy).toBe(activeUrl);
+  expect(calls[1].init).toBeUndefined();
+  expect(await canConnectTcp(Number(new URL(activeUrl).port))).toBe(false);
+
+  let failedUrl;
+  await expect(
+    withSignInEgress(record({ type: "socks5", host: "127.0.0.1", port: 1080 }), async () => {
+      failedUrl = currentSignInEgress();
+      expect(await canConnectTcp(Number(new URL(failedUrl).port))).toBe(true);
+      throw new Error("boom");
+    }),
+  ).rejects.toThrow("boom");
+  expect(currentSignInEgress()).toBeUndefined();
+  expect(await canConnectTcp(Number(new URL(failedUrl).port))).toBe(false);
 });
 
 test("the picked proxy is still in force after an await inside the call", async () => {

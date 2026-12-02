@@ -5,7 +5,15 @@ import net from "node:net";
 import tls from "node:tls";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatExitRegion, proxyTestEndpoint, testProxy } from "../lib/proxy-test.mjs";
+import { EventEmitter } from "node:events";
+import {
+  BufferedReader,
+  formatExitRegion,
+  MAX_READ_UNTIL_BYTES,
+  PROXY_FATAL_ERROR_CODES,
+  proxyTestEndpoint,
+  testProxy,
+} from "../lib/proxy-test.mjs";
 
 const key = readFileSync(join(import.meta.dir, "fixtures", "localhost-key.pem"));
 const cert = readFileSync(join(import.meta.dir, "fixtures", "localhost-cert.pem"));
@@ -320,4 +328,109 @@ test("HTTPS proxy upgrades the proxy hop to TLS and validates its certificate by
   expect(accepted.exitIp).toBe("198.51.100.77");
   expect(accepted.region).toBe("日本/东京");
   expect(seen).toHaveLength(1);
+});
+
+test("HTTP proxy sends Proxy-Authorization for empty username with non-empty password", async () => {
+  const seen = [];
+  const proxy = await startHttpProxy((req, res) => {
+    seen.push(req.headers["proxy-authorization"]);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ip: "203.0.113.21", region: "Authland" }));
+  });
+  const password = ["only", "pass"].join("-");
+  const result = await testProxy(
+    { type: "http", host: "127.0.0.1", port: proxy.port, username: "", password },
+    { endpoint: "http://127.0.0.1:1/ip" },
+  );
+  expect(result.ok).toBe(true);
+  expect(seen).toEqual([`Basic ${Buffer.from(`:${password}`).toString("base64")}`]);
+});
+
+test("SOCKS5 supports empty username with non-empty password in RFC 1929 auth", async () => {
+  const password = ["only", "pass"].join("-");
+  const proxy = await startSocks5({ username: "", password });
+  const result = await testProxy(
+    { type: "socks5", host: "127.0.0.1", port: proxy.port, username: "", password },
+    { endpoint: "http://127.0.0.1:1/ip" },
+  );
+  expect(result.ok).toBe(true);
+  expect(proxy.seen.methods).toEqual([0x00, 0x02]);
+  expect(proxy.seen.username).toBe("");
+  expect(proxy.seen.password).toBe(password);
+});
+
+test("BufferedReader.readUntil enforces MAX_READ_UNTIL_BYTES (32KB) cap", async () => {
+  expect(MAX_READ_UNTIL_BYTES).toBe(32 * 1024);
+
+  const socket = new EventEmitter();
+  const reader = new BufferedReader(socket);
+  const pending = reader.readUntil("\r\n\r\n");
+  socket.emit("data", Buffer.alloc(16 * 1024, 0x41));
+  socket.emit("data", Buffer.alloc(16 * 1024, 0x41));
+  socket.emit("data", Buffer.from("X"));
+  let caught = null;
+  try {
+    await pending;
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  expect(caught.code).toBe("invalid_response");
+
+  // Single oversized chunk containing marker past 32KB also rejects.
+  const socket2 = new EventEmitter();
+  const reader2 = new BufferedReader(socket2);
+  const pending2 = reader2.readUntil("\r\n\r\n");
+  socket2.emit("data", Buffer.concat([Buffer.alloc(MAX_READ_UNTIL_BYTES, 0x42), Buffer.from("\r\n\r\n")]));
+  let caught2 = null;
+  try {
+    await pending2;
+  } catch (err) {
+    caught2 = err;
+  }
+  expect(caught2?.code).toBe("invalid_response");
+
+  // Normal small header followed by >32KB body in one chunk succeeds.
+  const socket3 = new EventEmitter();
+  const reader3 = new BufferedReader(socket3);
+  const head = "HTTP/1.1 200 OK\r\nContent-Length: 40000\r\n\r\n";
+  socket3.emit("data", Buffer.concat([Buffer.from(head), Buffer.alloc(40_000, 0x43)]));
+  const out = await reader3.readUntil("\r\n\r\n");
+  expect(out.toString("latin1")).toBe(head);
+});
+
+test("testProxy rejects an HTTP proxy header exceeding 32KB", async () => {
+  const proxy = track(
+    net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => {
+        socket.write(`HTTP/1.1 200 OK\r\nX-Pad: ${"a".repeat(MAX_READ_UNTIL_BYTES)}\r\n\r\n`);
+      });
+    }),
+  );
+  const port = await listen(proxy);
+  const result = await testProxy(
+    { type: "http", host: "127.0.0.1", port },
+    { endpoint: "http://127.0.0.1:1/ip", timeoutMs: 1000 },
+  );
+  expect(result.ok).toBe(false);
+  expect(result.errorCode).toBe("endpoint_json");
+});
+
+test("PROXY_FATAL_ERROR_CODES matches all proxy-level fatal error codes", () => {
+  expect(PROXY_FATAL_ERROR_CODES).toBeInstanceOf(Set);
+  for (const code of [
+    "proxy_auth",
+    "refused",
+    "dns",
+    "proxy_tunnel",
+    "socks_auth",
+    "socks_refused",
+    "socks_general",
+  ]) {
+    expect(PROXY_FATAL_ERROR_CODES.has(code)).toBe(true);
+  }
+  for (const code of ["endpoint_http", "endpoint_json", "timeout", "tls", "unknown"]) {
+    expect(PROXY_FATAL_ERROR_CODES.has(code)).toBe(false);
+  }
 });
