@@ -16,6 +16,14 @@
 - Linux arm64：本轮只做包体、条目、字体和 checksum 验证，无原生 arm64 启动测试；文档明确保留这个边界。
 - 159 起 `humanize` 已移除；继续传只会产生 `Skipping humanize: removed in 159.0-beta.35` 警告，因此 launcher 不再传该选项。
 
+## 代理下 WebRTC
+
+- 上游 PR #997 已把 WebRTC 代理行为修进 159：HTTP 代理或无 UDP relay 的 SOCKS5 会丢弃不能代理的 UDP，不绕代理；可用 SOCKS5 UDP relay 才允许走代理；forced proxy 的 bypass 页面也不能自行打洞。
+- clean-login 旧 launcher 在有代理时额外传 `block_webrtc: true`，导致上游修复被“全禁用 WebRTC”掩盖。现在 launcher 先用 `<executable> --version` 确认实际二进制为 159.0-beta.43+，确认后才省略这个开关；旧版或无法识别版本继续禁用 WebRTC，安全降级。这也覆盖手动 executable override，不依赖 install.json 的版本声明。
+- 插件现有认证兼容层会把所有 SOCKS5 出口桥接成 Firefox 看到的本地 HTTP CONNECT 代理，因此上游“SOCKS5 UDP relay 走代理”的分支在本插件不会启用；不能代理的 UDP 被丢弃是预期的 fail-safe，不代表支持 SOCKS5 UDP 媒体转发。
+- 真实 Windows 159 验证：经本地 HTTP CONNECT 代理打开页面，`RTCPeerConnection` 类型为 function，STUN 收集完成、候选地址数组为空，页面建立代理隧道；即 API 可用且没有 host/srflx 候选泄漏。
+- `camoufox.cfg` 已 pin `media.peerconnection.ice.proxy_only_if_behind_proxy` 等 WebRTC prefs，但没有 pin `network.proxy.failover_direct`；launcher 因此在 `firefox_user_prefs` 中显式置 false，避免代理故障时 Firefox 静默直连。版本解析接受三段补丁形态如 `159.0.1-beta.44`；无 `-beta.N` 的 stock Firefox 输出不匹配并安全禁用。
+
 ## 老安装升级门槛
 
 - `findExecutable()` 的浅层优先扫描会先碰到保留下来的 158；不能直接把它当成当前 159 复用，否则状态页一直显示 ready，升级永远不会发生。
