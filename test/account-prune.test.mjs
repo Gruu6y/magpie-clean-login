@@ -516,3 +516,116 @@ test("the real startup sweep reclaims an orphan on a fresh install but not on a 
     await service.close();
   }
 });
+
+test("default readKeySet merges plugin-auth.json and logins.json and skips on invalid store", async () => {
+  const { env, config } = await realEnv();
+  const pluginKept = await account(env, "workbuddy", "workbuddy");
+  const nativeKept = await account(env, "antigravity", "antigravity#rec-1");
+  const orphan = await account(env, "workbuddy", "workbuddy#orphan");
+
+  // Built-in-only (logins.json present, plugin-auth.json absent) keeps native account.
+  await writeFile(
+    join(config, "logins.json"),
+    JSON.stringify([{ id: "rec-1", agent: "antigravity", user: "a@example.com" }]),
+  );
+  const nativeOnly = await pruneOrphanAccounts({ env, stat: noMarker, now: () => 0, staleMs: 1 });
+  expect(nativeOnly.skipped).toBeNull();
+  expect(nativeOnly.kept).toEqual([{ provider: "antigravity", key: "antigravity#rec-1" }]);
+  expect(nativeOnly.removed.map((item) => item.key).sort()).toEqual(["workbuddy", "workbuddy#orphan"]);
+  await expect(stat(nativeKept)).resolves.toBeTruthy();
+
+  // Recreate plugin account + orphan, add both plugin-auth.json and logins.json.
+  await account(env, "workbuddy", "workbuddy");
+  await account(env, "workbuddy", "workbuddy#orphan");
+  await writeFile(join(config, "plugin-auth.json"), JSON.stringify({ workbuddy: { token: "s" } }));
+  const both = await pruneOrphanAccounts({ env, stat: noMarker, now: () => 0, staleMs: 1 });
+  expect(both.skipped).toBeNull();
+  expect(both.kept.map((item) => item.key).sort()).toEqual(["antigravity#rec-1", "workbuddy"]);
+  expect(both.removed).toEqual([{ provider: "workbuddy", key: "workbuddy#orphan" }]);
+  await expect(stat(pluginKept)).resolves.toBeTruthy();
+  await expect(stat(nativeKept)).resolves.toBeTruthy();
+  await expect(stat(orphan)).rejects.toBeTruthy();
+
+  // Malformed logins.json (non-array) skips the sweep cleanly without deleting anything.
+  const orphan2 = await account(env, "workbuddy", "workbuddy#orphan2");
+  await writeFile(join(config, "logins.json"), "{}");
+  const badLogins = await pruneOrphanAccounts({ env, stat: noMarker, now: () => 0, staleMs: 1 });
+  expect(badLogins.skipped).toBe("logins_invalid");
+  expect(badLogins.removed).toEqual([]);
+  await expect(stat(orphan2)).resolves.toBeTruthy();
+
+  // Array plugin-auth.json skips the sweep cleanly too (P1-10).
+  await writeFile(join(config, "logins.json"), "[]");
+  await writeFile(join(config, "plugin-auth.json"), '["workbuddy"]');
+  const arrayAuth = await pruneOrphanAccounts({ env, stat: noMarker, now: () => 0, staleMs: 1 });
+  expect(arrayAuth.skipped).toBe("auth_invalid");
+  expect(arrayAuth.removed).toEqual([]);
+  await expect(stat(orphan2)).resolves.toBeTruthy();
+});
+
+test("standalone browser in starting state protects the account directory from pruning", async () => {
+  const { env } = await realEnv();
+  const startingDir = await account(env, "workbuddy", "workbuddy#starting");
+  await writeFile(
+    join(startingDir, "account.json"),
+    JSON.stringify({ version: 1, provider: "workbuddy", key: "workbuddy#starting" }),
+  );
+  await writeFile(join(startingDir, "identity.json"), JSON.stringify({ fingerprint: { os: "linux" } }));
+  const orphan = await account(env, "workbuddy", "workbuddy#orphan");
+
+  // Guard via explicit isAccountOpen callback returning starting state.
+  const viaCallback = await pruneOrphanAccounts({
+    env,
+    readKeys: () => new Set(),
+    readMeta: async () => null,
+    isAccountOpen: (provider, key) =>
+      provider === "workbuddy" && key === "workbuddy#starting" ? { open: false, starting: true } : false,
+    stat: noMarker,
+    now: () => 0,
+    staleMs: 1,
+  });
+  expect(viaCallback.skippedLive).toEqual([{ provider: "workbuddy", key: "workbuddy#starting" }]);
+  expect(viaCallback.removed).toEqual([{ provider: "workbuddy", key: "workbuddy#orphan" }]);
+  await expect(stat(startingDir)).resolves.toBeTruthy();
+
+  // Guard via real createAccountBrowserController paused in `starting` state.
+  const { createAccountBrowserController } = await import("../lib/account-browser.mjs");
+  const orphan2 = await account(env, "workbuddy", "workbuddy#orphan2");
+  let resolveLaunch;
+  let markLaunchStarted;
+  const launchStarted = new Promise((resolve) => {
+    markLaunchStarted = resolve;
+  });
+  const controller = createAccountBrowserController({
+    env,
+    resolveExecutable: async () => "/fake/camoufox",
+    resolveExit: async () => ({ ok: true, effectiveMode: "direct", mode: "direct", proxyId: null, proxy: null }),
+    launchBrowser: () => {
+      markLaunchStarted?.();
+      return new Promise((resolve) => {
+        resolveLaunch = resolve;
+      });
+    },
+  });
+  const opening = controller.open({ provider: "workbuddy", key: "workbuddy#starting" });
+  await launchStarted;
+  expect(controller.isStarting("workbuddy", "workbuddy#starting")).toBe(true);
+
+  const viaController = await pruneOrphanAccounts({
+    env,
+    readKeys: () => new Set(),
+    readMeta: async () => null,
+    accountBrowser: controller,
+    stat: noMarker,
+    now: () => 0,
+    staleMs: 1,
+  });
+  expect(viaController.skippedLive).toEqual([{ provider: "workbuddy", key: "workbuddy#starting" }]);
+  expect(viaController.removed).toEqual([{ provider: "workbuddy", key: "workbuddy#orphan2" }]);
+  await expect(stat(startingDir)).resolves.toBeTruthy();
+  await expect(stat(orphan2)).rejects.toBeTruthy();
+
+  resolveLaunch?.({ close: async () => {}, closed: Promise.resolve() });
+  await opening;
+  await controller.closeAll();
+});

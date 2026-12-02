@@ -108,7 +108,7 @@ test("readAuthKeys returns an empty set on malformed JSON without throwing", asy
   expect(readAuthKeys({ MAGPIE_CONFIG_DIR: dir }).size).toBe(0);
 
   await writeFile(join(dir, "plugin-auth.json"), "[1, 2, 3]");
-  expect(readAuthKeys({ MAGPIE_CONFIG_DIR: dir }).size).toBe(3);
+  expect(readAuthKeys({ MAGPIE_CONFIG_DIR: dir }).size).toBe(0);
 });
 
 test("readAuthKeys returns only key names, never values", async () => {
@@ -143,11 +143,13 @@ test("readAuthKeysResult keeps the four auth-file states distinct", async () => 
   expect(malformed.ok).toBe(false);
   expect(malformed.reason).toBe("auth_invalid");
 
-  // 2b. Parsed but not an object.
+  // 2b. Parsed but not an object (including arrays).
   await writeFile(join(dir, "plugin-auth.json"), "null");
-  expect(readAuthKeysResult({ MAGPIE_CONFIG_DIR: dir }).ok).toBe(false);
+  expect(readAuthKeysResult({ MAGPIE_CONFIG_DIR: dir })).toEqual({ ok: false, reason: "auth_invalid" });
   await writeFile(join(dir, "plugin-auth.json"), '"a string"');
-  expect(readAuthKeysResult({ MAGPIE_CONFIG_DIR: dir }).ok).toBe(false);
+  expect(readAuthKeysResult({ MAGPIE_CONFIG_DIR: dir })).toEqual({ ok: false, reason: "auth_invalid" });
+  await writeFile(join(dir, "plugin-auth.json"), '["workbuddy"]');
+  expect(readAuthKeysResult({ MAGPIE_CONFIG_DIR: dir })).toEqual({ ok: false, reason: "auth_invalid" });
 
   // 3. A readable empty object is a valid empty key set: the sweep may run.
   await writeFile(join(dir, "plugin-auth.json"), "{}");
