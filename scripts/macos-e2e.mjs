@@ -3,13 +3,14 @@
 // sandbox root so the host's real ~/.config/magpie is never touched.
 //
 // Exports pure helpers (`parseArgs`, `collectHostDiagnostics`,
-// `verifyWkWebViewReport`, `verifySystemFontProbe`, `runSymlinkMatrix`) so
-// cross-platform unit tests can import and verify them without starting
-// browsers or needing macOS.
+// `verifyWkWebViewReport`, `verifySystemFontProbe`, `runSymlinkMatrix`,
+// `restoreDarwinCacheDir`) so cross-platform unit tests can import and verify
+// them without starting browsers or needing macOS.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -17,6 +18,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,7 +26,7 @@ import {
 } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { homedir, release as osRelease, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -309,6 +311,103 @@ export async function runSymlinkMatrix({ baseDir, foreignBaseDir = process.cwd()
   return { ok: true, cases };
 }
 
+export function restoreDarwinCacheDir({
+  preExistingCacheLink,
+  realCachePath,
+  sandboxRoot,
+  browserDir,
+  fs,
+} = {}) {
+  if (!preExistingCacheLink || !realCachePath || !sandboxRoot) {
+    return { action: "noop" };
+  }
+  const fsOps = fs ?? {
+    cpSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readlinkSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+  };
+  const safeCanonical = (target) => {
+    if (!target) return null;
+    let candidate = resolve(target);
+    const tail = [];
+    for (;;) {
+      try {
+        return join(fsOps.realpathSync(candidate), ...tail.reverse());
+      } catch {
+        const parent = dirname(candidate);
+        if (parent === candidate) return resolve(target);
+        tail.push(basename(candidate));
+        candidate = parent;
+      }
+    }
+  };
+  const isInside = (target, root) => {
+    const resolvedRoot = safeCanonical(root);
+    const resolvedTarget = safeCanonical(target);
+    if (!resolvedRoot || !resolvedTarget) return false;
+    if (resolvedTarget === resolvedRoot) return true;
+    return resolvedTarget.startsWith(resolvedRoot.endsWith(sep) ? resolvedRoot : `${resolvedRoot}${sep}`);
+  };
+
+  let stat;
+  try {
+    stat = fsOps.lstatSync(realCachePath);
+  } catch (err) {
+    if (err?.code === "ENOENT") return { action: "noop" };
+    throw err;
+  }
+  if (!stat.isSymbolicLink()) {
+    return { action: "noop" };
+  }
+
+  const rawTarget = fsOps.readlinkSync(realCachePath);
+  const absoluteTarget = resolve(dirname(realCachePath), rawTarget);
+
+  // Fresh host: remove our temporary symlink if it points inside sandboxRoot.
+  if (!preExistingCacheLink.exists && !preExistingCacheLink.isSymbolicLink) {
+    if (isInside(absoluteTarget, sandboxRoot)) {
+      fsOps.rmSync(realCachePath, { force: true });
+      return { action: "removed-symlink", target: absoluteTarget };
+    }
+    return { action: "noop" };
+  }
+
+  // Pre-existing real user cache directory: unlink our temporary symlink and
+  // move the migrated bytes back out of sandboxRoot BEFORE rmSync(sandboxRoot)
+  // runs, so a real user cache is never deleted.
+  if (preExistingCacheLink.exists && !preExistingCacheLink.isSymbolicLink && browserDir) {
+    const migratedDir = join(browserDir, "camoufox");
+    if (safeCanonical(absoluteTarget) === safeCanonical(migratedDir) && fsOps.existsSync(migratedDir)) {
+      fsOps.rmSync(realCachePath, { force: true });
+      fsOps.mkdirSync(dirname(realCachePath), { recursive: true });
+      try {
+        fsOps.renameSync(migratedDir, realCachePath);
+      } catch (renameError) {
+        if (renameError?.code !== "EXDEV") throw renameError;
+        try {
+          fsOps.cpSync(migratedDir, realCachePath, { recursive: true, verbatimSymlinks: true });
+        } catch (copyError) {
+          try {
+            fsOps.rmSync(realCachePath, { recursive: true, force: true });
+          } catch {
+            // Best-effort cleanup of partial copy; keep migratedDir intact.
+          }
+          throw copyError;
+        }
+        fsOps.rmSync(migratedDir, { recursive: true, force: true });
+      }
+      return { action: "restored-real-dir", from: migratedDir, to: realCachePath };
+    }
+  }
+
+  return { action: "noop" };
+}
+
 function runCommandAsync(command, args, { cwd, timeoutMs = 120_000 } = {}) {
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn(command, args, {
@@ -384,6 +483,7 @@ async function main() {
   }
 
   const hostHomeBefore = process.env.HOME ?? homedir();
+  const preExistingCacheLink = collectHostDiagnostics({ sandboxDir: browserDir }).cacheLink;
 
   // Point every runtime env var into the sandbox BEFORE dynamically importing
   // server/identity/launcher modules so nothing reads real user directories.
@@ -402,6 +502,7 @@ async function main() {
   const report = {
     startedAt: new Date().toISOString(),
     args,
+    preExistingCacheLink,
     stages: {},
     diagnostics: null,
   };
@@ -418,7 +519,7 @@ async function main() {
       { ensureIdentity },
       { openSignInBrowser, launchSignInBrowser },
       { findExecutable, fingerprintModelDir },
-      { isInsideSandbox, withCamoufoxCacheDir },
+      { isInsideSandbox },
     ] = await Promise.all([
       import("../lib/server.mjs"),
       import("../lib/account-identity.mjs"),
@@ -427,35 +528,13 @@ async function main() {
       import("../lib/camoufox-loader.mjs"),
     ]);
 
-    // Stage 1: Verify darwin $HOME redirect stays isolated without touching ~/Library/Caches/camoufox
+    // Stage 1: Real-filesystem darwin symlink matrix (all inside isolated homes)
     const t1 = Date.now();
-    const isolatedHome = join(sandboxRoot, "isolated-home");
-    const isolatedSandbox = join(sandboxRoot, "isolated-sandbox");
-    mkdirSync(isolatedHome, { recursive: true, mode: 0o700 });
-    mkdirSync(isolatedSandbox, { recursive: true, mode: 0o700 });
-    const probeEnv = { HOME: isolatedHome };
-    let seenHomeDuringImport = null;
-    await withCamoufoxCacheDir(
-      isolatedSandbox,
-      async () => {
-        seenHomeDuringImport = probeEnv.HOME;
-      },
-      { env: probeEnv, platform: "darwin" },
-    );
-    assert.equal(seenHomeDuringImport, isolatedSandbox, "withCamoufoxCacheDir must redirect HOME during import");
-    assert.equal(probeEnv.HOME, isolatedHome, "withCamoufoxCacheDir must restore HOME after import");
-    assert.equal(
-      existsSync(join(isolatedHome, "Library", "Caches", "camoufox")),
-      false,
-      "withCamoufoxCacheDir must not touch ~/Library/Caches/camoufox",
-    );
-    report.stages.darwinHomeSandbox = {
-      ok: true,
-      durationMs: Date.now() - t1,
-      homeRedirected: true,
-      homeRestored: true,
-      globalCacheTouched: false,
-    };
+    report.stages.symlinkMatrix = await runSymlinkMatrix({
+      baseDir: join(sandboxRoot, "symlink-matrix"),
+      foreignBaseDir: artifactsDir,
+    });
+    report.stages.symlinkMatrix.durationMs = Date.now() - t1;
 
     // Stage 2: Live server + real /api/environment/prepare (darwin:arm64 slim + fpgen)
     const t2 = Date.now();
@@ -526,14 +605,15 @@ async function main() {
     assert.equal(
       process.env.HOME ?? homedir(),
       hostHomeBefore,
-      "process.env.HOME must be restored to real home after importing camoufox",
+      "process.env.HOME must remain unchanged on darwin",
     );
 
-    const hostCacheAfter = collectHostDiagnostics({ env: sandboxEnv, sandboxDir: browserDir }).cacheLink;
+    const realCachePath = join(homedir(), "Library", "Caches", "camoufox");
+    assert.equal(lstatSync(realCachePath).isSymbolicLink(), true, "~/Library/Caches/camoufox must be a symlink");
     assert.equal(
-      hostCacheAfter.realpath ? isInsideSandbox(hostCacheAfter.realpath, sandboxRoot) : false,
-      false,
-      `~/Library/Caches/camoufox must never be hijacked into sandboxRoot: ${JSON.stringify(hostCacheAfter)}`,
+      realpathSync(realCachePath),
+      realpathSync(join(browserDir, "camoufox")),
+      "~/Library/Caches/camoufox must resolve inside sandbox browserDir",
     );
 
     report.stages.environmentPrepare = {
@@ -547,7 +627,6 @@ async function main() {
       checksumVerified: envStatus.checksumVerified,
       modelVerified: envStatus.modelVerified,
       executableInsideSandbox: true,
-      hostCacheUntouched: true,
     };
 
     // Local test page for Camoufox headless + headed runs
@@ -909,7 +988,25 @@ async function main() {
       // Best-effort diagnostics write.
     }
 
-    rmSync(sandboxRoot, { recursive: true, force: true });
+    // Restore ~/Library/Caches/camoufox BEFORE deleting sandboxRoot so fresh
+    // runners stay clean and any pre-existing real user cache is moved back
+    // safely instead of deleted with sandboxRoot.
+    let cacheRestored = true;
+    try {
+      restoreDarwinCacheDir({
+        preExistingCacheLink,
+        realCachePath: join(homedir(), "Library", "Caches", "camoufox"),
+        sandboxRoot,
+        browserDir,
+      });
+    } catch (restoreErr) {
+      cacheRestored = false;
+      console.error("[macos-e2e] failed to restore ~/Library/Caches/camoufox; preserving sandboxRoot:", restoreErr);
+    }
+
+    if (cacheRestored) {
+      rmSync(sandboxRoot, { recursive: true, force: true });
+    }
   }
 
   if (failedError) {
