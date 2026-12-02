@@ -24,6 +24,7 @@ import {
   launchScoreBrowser,
   launchSignInBrowser,
   openSignInBrowser,
+  supportsProxiedWebRTCVersion,
   toPlaywrightProxy,
 } from "../lib/browser-launcher.mjs";
 import { ImpitNativeError } from "../lib/impit-native.mjs";
@@ -93,7 +94,7 @@ test("the launch input pins the persistent profile and the fingerprint", () => {
   expect(input.launch.canvas_noise).toBe(true);
   expect(input.launch.enable_cache).toBe(true);
   expect(input.launch).not.toHaveProperty("humanize");
-  expect(input.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
+  expect(input.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
   // No proxy means no proxy, no webrtc block override, and no geoip lookup.
   expect("proxy" in input.launch).toBe(false);
   expect("block_webrtc" in input.launch).toBe(false);
@@ -115,12 +116,13 @@ test("the launch input carries the plugin's own fpgen model directory", () => {
   expect("modelDir" in input.launch).toBe(false);
 });
 
-test("a proxy is normalized with default bypass, WebRTC lock, and turns geoip on", () => {
+test("a 159+ proxy is normalized with default bypass and geoip without disabling WebRTC", () => {
   const input = buildLaunchInput({
     url: "https://x/signin",
     profileDir: "/profiles/a",
     identity: {},
     proxy: { type: "socks5", host: "127.0.0.1", port: 1080, username: "u", password: "p" },
+    proxyWebRTCSafe: true,
   });
   expect(input.launch.proxy).toEqual({
     server: "socks5://127.0.0.1:1080",
@@ -128,8 +130,36 @@ test("a proxy is normalized with default bypass, WebRTC lock, and turns geoip on
     password: "p",
     bypass: DEFAULT_PROXY_BYPASS,
   });
-  expect(input.launch.block_webrtc).toBe(true);
+  expect(input.launch).not.toHaveProperty("block_webrtc");
   expect(input.launch.geoip).toBe(true);
+});
+
+test("a legacy or unrecognised proxied browser keeps WebRTC disabled", () => {
+  const input = buildLaunchInput({
+    url: "https://x/signin",
+    profileDir: "/profiles/a",
+    identity: {},
+    proxy: { server: "http://127.0.0.1:8080" },
+    proxyWebRTCSafe: false,
+  });
+  expect(input.launch.block_webrtc).toBe(true);
+});
+
+test("the Camoufox version probe only enables WebRTC on beta 159.0.43 or newer", () => {
+  for (const [output, expected] of [
+    ["Camoufox Camoufox 159.0-beta.42", false],
+    ["Camoufox Camoufox 159.0-beta.43", true],
+    ["Camoufox Camoufox 159.0-beta.44", true],
+    ["Camoufox Camoufox 159.1-beta.1", true],
+    ["Camoufox Camoufox 160.0-beta.1", true],
+    ["Camoufox Camoufox 159.0.1-beta.44", true],
+    ["Camoufox Camoufox 158.0.1-beta.41", false],
+    ["Camoufox Camoufox 135.0.1-beta.24", false],
+    ["Mozilla Firefox 159.0", false],
+    ["", false],
+  ]) {
+    expect(supportsProxiedWebRTCVersion(output)).toBe(expected);
+  }
 });
 
 test("toPlaywrightProxy accepts both a stored record and a server string", () => {
@@ -222,7 +252,7 @@ test("openSignInBrowser passes the pin and the profile to camoufox", async () =>
   expect(calls.launchOptions.canvas_noise).toBe(true);
   expect(calls.launchOptions.enable_cache).toBe(true);
   expect(calls.launchOptions).not.toHaveProperty("humanize");
-  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
+  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
   expect(calls.launchOptions.executable_path).toBe(join(dir, "camoufox.exe"));
   expect(calls.newBrowser.persistent_context).toBe(true);
   expect(calls.newBrowser.from_options.user_data_dir).toBe(profileDir);
@@ -316,6 +346,7 @@ test("openSignInBrowser carries the proxy and geoip through", async () => {
     proxy: { server: "http://p:1" },
     deps: {
       checkExecutable: async () => true,
+      supportsProxiedWebRTC: async () => true,
       loadCamoufox: async () => camoufox,
       loadPlaywright: async () => ({ firefox: {} }),
     },
@@ -324,9 +355,36 @@ test("openSignInBrowser carries the proxy and geoip through", async () => {
     server: "http://p:1",
     bypass: DEFAULT_PROXY_BYPASS,
   });
-  expect(calls.launchOptions.block_webrtc).toBe(true);
-  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
+  expect(calls.launchOptions).not.toHaveProperty("block_webrtc");
+  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
   expect(calls.launchOptions.geoip).toBe(true);
+});
+
+test("openSignInBrowser fails closed for a proxied legacy browser", async () => {
+  const dir = await tempDir();
+  const calls = {};
+  await openSignInBrowser({
+    executablePath: join(dir, "camoufox.exe"),
+    url: "https://x/signin",
+    profileDir: join(dir, "profile"),
+    identity: {},
+    proxy: { server: "http://p:1" },
+    deps: {
+      checkExecutable: async () => true,
+      supportsProxiedWebRTC: async () => false,
+      loadCamoufox: async () => ({
+        async launchOptions(options) {
+          calls.launchOptions = options;
+          return {};
+        },
+        async NewBrowser() {
+          return { pages: () => [{ goto: async () => {} }], close: async () => {} };
+        },
+      }),
+      loadPlaywright: async () => ({ firefox: {} }),
+    },
+  });
+  expect(calls.launchOptions.block_webrtc).toBe(true);
 });
 
 test("launchSignInBrowser refuses a missing URL before anything else", async () => {
@@ -1600,6 +1658,7 @@ test("openSignInBrowser with purpose='account' allows empty or about:blank URL a
       purpose: "account",
       deps: {
         checkExecutable: async () => true,
+        supportsProxiedWebRTC: async () => true,
         loadCamoufox: async () => camoufox,
         loadPlaywright: async () => ({ firefox: {} }),
         startLocalProxyBridge: async () => ({
@@ -1624,7 +1683,7 @@ test("openSignInBrowser with purpose='account' allows empty or about:blank URL a
       password: "bridge-p",
       bypass: DEFAULT_PROXY_BYPASS,
     });
-    expect(calls.launchOptions.block_webrtc).toBe(true);
+    expect(calls.launchOptions).not.toHaveProperty("block_webrtc");
     expect(calls.launchOptions.geoip).toBe(true);
     expect(calls.newBrowser.persistent_context).toBe(true);
     expect(calls.newBrowser.from_options.user_data_dir).toBe(profileDir);
@@ -2245,6 +2304,7 @@ test("buildLaunchInput locks webgl_config, os, screen, geo permissions, proxy by
     profileDir: "/p",
     identity,
     proxy: { server: "http://p:8080" },
+    proxyWebRTCSafe: true,
   });
   expect(proxied.launch.canvas_noise).toBe(true);
   expect(proxied.launch.webgl_config).toEqual(["NVIDIA", "RTX 3070"]);
@@ -2255,8 +2315,8 @@ test("buildLaunchInput locks webgl_config, os, screen, geo permissions, proxy by
     minHeight: 900,
     maxHeight: 900,
   });
-  expect(proxied.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
-  expect(proxied.launch.block_webrtc).toBe(true);
+  expect(proxied.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
+  expect(proxied.launch).not.toHaveProperty("block_webrtc");
   expect(proxied.launch.proxy.bypass).toBe(DEFAULT_PROXY_BYPASS);
 
   // Direct mode with alignHostEnv aligns host locale/timezone cleanly.
@@ -2303,6 +2363,7 @@ test("openSignInBrowser forwards fingerprint locks, skips geoip when MMDB is abs
     proxy: { server: "socks://u:p@10.0.0.1:1080" },
     deps: {
       checkExecutable: async () => true,
+      supportsProxiedWebRTC: async () => true,
       hasGeoipDatabase: async () => false,
       startLocalProxyBridge: async (rawProxy) => {
         calls.bridgeInput = rawProxy;
@@ -2344,8 +2405,8 @@ test("openSignInBrowser forwards fingerprint locks, skips geoip when MMDB is abs
     minHeight: 900,
     maxHeight: 900,
   });
-  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
-  expect(calls.launchOptions.block_webrtc).toBe(true);
+  expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
+  expect(calls.launchOptions).not.toHaveProperty("block_webrtc");
   expect(calls.launchOptions.proxy).toEqual({
     server: "http://127.0.0.1:45555",
     username: "b-user",
@@ -2371,6 +2432,7 @@ test("openSignInBrowser forwards fingerprint locks, skips geoip when MMDB is abs
       proxy: { type: "socks", host: "127.0.0.1", port: 1080 },
       deps: {
         checkExecutable: async () => true,
+        supportsProxiedWebRTC: async () => false,
         startLocalProxyBridge: async () => ({
           server: "http://127.0.0.1:46666",
           username: "u2",
