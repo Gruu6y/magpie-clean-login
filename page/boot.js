@@ -165,7 +165,7 @@
     // query, so it never reaches the service's request log. The UI reads it
     // and hands it to /api/provider-sources for normalization and merging.
     const providerRead = await readProviders();
-    target.hash = `providers=${encodeURIComponent(JSON.stringify(providerRead))}`;
+    target.hash = `providers=${encodeURIComponent(JSON.stringify(providerRead))}&boot=1`;
 
     // WebKit does not report an unreachable target: location.replace simply
     // does nothing and this document stays alive. If we are still here after
