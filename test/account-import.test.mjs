@@ -610,3 +610,58 @@ test("POST /api/accounts/import stays 200 with per-item failures listed", async 
   assertNoSecrets(text);
   void dataDir;
 });
+
+test("built-in-only user without plugin-auth.json can preview and import from logins.json without hitting 409 auth_missing", async () => {
+  const { env } = await realEnv({
+    auth: null,
+    ledger: false,
+    logins: JSON.stringify(LOGINS_FIXTURE.slice(0, 2)),
+  });
+  await preDrawPins(env, [[ "antigravity", NATIVE_KEY ], [ "antigravity", NATIVE_KEY_2 ]]);
+  const { api } = await startService(env);
+
+  const planRes = await api("GET", "/api/accounts/import/plan");
+  expect(planRes.status).toBe(200);
+  const plan = await planRes.json();
+  expect(plan.sources).toEqual({ auth: "missing", logins: "ok" });
+  expect(plan.counts).toEqual({ new: 2, existing: 0, skipped: 0 });
+  expect(plan.items.map((item) => item.key)).toEqual([NATIVE_KEY, NATIVE_KEY_2]);
+
+  const postRes = await api("POST", "/api/accounts/import", {});
+  expect(postRes.status).toBe(200);
+  const report = await postRes.json();
+  expect(report.imported).toBe(2);
+  expect(report.failed).toEqual([]);
+  expect(existsSync(join(accountDir(env, "antigravity", NATIVE_KEY), "account.json"))).toBe(true);
+});
+
+test("importAccounts pre-checks fpgen model cleanly and never leaks host filesystem paths", async () => {
+  const { root, env: baseEnv } = await realEnv({ auth: { quill: AUTH_FIXTURE.quill }, ledger: false });
+  const env = { ...baseEnv, MAGPIE_CLEAN_LOGIN_BROWSER_DIR: join(root, "browser-env") };
+
+  // Direct call with missing model pre-check throws `model_missing` without creating directories or leaking paths.
+  let directErr;
+  try {
+    await importAccounts(env, {
+      classify: pluginClassify,
+      checkFingerprintModel: async () => false,
+    });
+  } catch (err) {
+    directErr = err;
+  }
+  expect(directErr).toBeTruthy();
+  expect(directErr.code).toBe("model_missing");
+  expect(directErr.message).not.toContain(root);
+  expect(existsSync(accountDir(env, "quill", "quill"))).toBe(false);
+
+  // HTTP POST /api/accounts/import without fpgen installed (and no pre-drawn pin) returns 503 model_missing with no path leak.
+  const { api } = await startService(env);
+  const res = await api("POST", "/api/accounts/import", {});
+  expect(res.status).toBe(503);
+  const body = await res.json();
+  expect(body.error).toBe("model_missing");
+  const text = JSON.stringify(body);
+  expect(text).not.toContain(root);
+  expect(text).not.toMatch(/[A-Za-z]:\\|\/fpgen\b/);
+  assertNoSecrets(text);
+});

@@ -21,9 +21,14 @@ import {
   SIGNIN_STATES,
   SIGNIN_TERMINAL_STATES,
   SignInFlowError,
+  canonicalPluginProviderId,
   chooseBrowserMethod,
   createSignInFlow,
+  defaultLoadProvider,
+  egressUnsupported,
+  findPluginProviderEntry,
 } from "../lib/signin-flow.mjs";
+import { withAccountMetaLock } from "../lib/account-proxies.mjs";
 
 const tempDirs = [];
 
@@ -1238,4 +1243,158 @@ test("startSignIn preserves 503/504 status and impit_* error codes from launchBr
   expect(genericErr).toBeInstanceOf(SignInFlowError);
   expect(genericErr.code).toBe("signin_failed");
   expect(genericErr.status).toBe(502);
+});
+
+test("email-only plugin sign-in forwards email to syncAccountProxy", async () => {
+  const syncCalls = [];
+  const { controller } = await harness({
+    methods: [
+      browserMethod({
+        callback: async () => ({
+          type: "success",
+          refresh: "r",
+          access: "a",
+          expires: 9999999999,
+          uid: "u-email-only",
+          metadata: { email: "meta-only@workbuddy.example" },
+        }),
+      }),
+    ],
+    syncAccountProxy: async (arg) => {
+      syncCalls.push(arg);
+      return { ok: true, changed: ["meta-only@workbuddy.example"] };
+    },
+  });
+  await controller.startSignIn({
+    provider: "workbuddy",
+    proxy: { id: "p1", type: "http", host: "127.0.0.1", port: 8080 },
+  });
+  await controller.whenSettled();
+  expect(controller.status().state).toBe("done");
+  expect(syncCalls).toHaveLength(1);
+  expect(syncCalls[0].accountId).toBeNull();
+  expect(syncCalls[0].email).toBe("meta-only@workbuddy.example");
+});
+
+test("defaultLoadProvider and startSignIn resolve uppercase/underscore plugin ids via pluginProviderId or slug", async () => {
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  const root = await tempDir();
+  const configDir = join(root, "config");
+  const pluginDir = join(configDir, "plugins", "node_modules", "my-provider-plugin");
+  await mkdir(pluginDir, { recursive: true });
+  await writeFile(
+    join(pluginDir, "index.mjs"),
+    `export async function MyPlugin() {
+      return {
+        auth: {
+          provider: "My_Provider",
+          methods: [
+            {
+              type: "oauth",
+              label: "Sign in (browser)",
+              authorize: async () => ({
+                url: "https://provider.example/auth",
+                instructions: "Sign in",
+                callback: async () => ({ type: "success", refresh: "r", access: "a", expires: 9999999999, accountId: "acct" }),
+              }),
+            },
+          ],
+        },
+      };
+    }\n`,
+    "utf8",
+  );
+  const env = { MAGPIE_CLEAN_LOGIN_DATA: join(root, "data"), MAGPIE_CONFIG_DIR: configDir };
+  const scanner = {
+    get: () => ({
+      available: true,
+      providers: [{ id: "My_Provider", pluginProviderId: "My_Provider", dir: "my-provider-plugin", package: "my-provider-plugin" }],
+    }),
+  };
+
+  expect(findPluginProviderEntry(scanner.get().providers, "my-provider")?.id).toBe("My_Provider");
+  expect(canonicalPluginProviderId(scanner.get().providers, "my-provider")).toBe("My_Provider");
+
+  // Loading by slugged id finds My_Provider instead of throwing 404 plugin_missing.
+  const loaded = await defaultLoadProvider({ provider: "my-provider", env, pluginScanner: scanner });
+  expect(loaded.providerId).toBe("My_Provider");
+  expect(loaded.methods).toHaveLength(1);
+
+  // Full startSignIn with slugged id allocates/writes under raw My_Provider.
+  const writes = [];
+  const controller = createSignInFlow({
+    env,
+    pluginScanner: scanner,
+    client: {
+      auth: {
+        set: async (payload) => {
+          writes.push(payload);
+        },
+      },
+    },
+    readKeys: () => new Set(),
+    readEntries: () => ({}),
+    resolveExecutable: async () => "/fake/camoufox",
+    identityGenerator: async () => ({ tag: "pin" }),
+    launchBrowser: async () => ({ pid: 1, close: async () => {} }),
+  });
+  const started = await controller.startSignIn({ provider: "my-provider" });
+  expect(started.key).toBe("My_Provider");
+  expect(controller.status().provider).toBe("My_Provider");
+  await controller.whenSettled();
+  expect(controller.status().state).toBe("done");
+  expect(writes[0].path.id).toBe("My_Provider");
+});
+
+test("sign-in finish serializes account.json write via withAccountMetaLock so concurrent note updates are preserved", async () => {
+  const { env, controller } = await harness({
+    methods: [
+      browserMethod({
+        callback: async () => {
+          // Existing ledger carries matching uid so claimed/existing verification passes,
+          // and concurrent note update runs under withAccountMetaLock just as callback returns.
+          const dir = accountDir(env, "workbuddy", "workbuddy");
+          await withAccountMetaLock(dir, async () => {
+            await writeAccountMeta(dir, {
+              version: 1,
+              provider: "workbuddy",
+              key: "workbuddy",
+              uid: "u-1",
+              accountId: "acct-1",
+              note: "keep-me",
+            });
+          });
+          return success({ uid: "u-1", accountId: "acct-1" });
+        },
+      }),
+    ],
+  });
+  await controller.startSignIn({ provider: "workbuddy" });
+  await controller.whenSettled();
+  expect(controller.status().state).toBe("done");
+  const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+  expect(meta.note).toBe("keep-me");
+});
+
+test("egressUnsupported clears SOCKS5 when supportsSignInEgress is provided while still flagging SOCKS4", () => {
+  const socks5 = { type: "socks5", host: "127.0.0.1", port: 1080 };
+  const socks4 = { type: "socks4", host: "127.0.0.1", port: 1081 };
+  const http = { type: "http", host: "127.0.0.1", port: 8080 };
+
+  // Legacy egress module (no supportsSignInEgress export): both SOCKS5 and SOCKS4 warn.
+  const legacyEgress = { signInProxyUrl: (p) => (p.type === "http" ? "http://127.0.0.1:8080" : undefined) };
+  expect(egressUnsupported(null, legacyEgress)).toBe(false);
+  expect(egressUnsupported(http, legacyEgress)).toBe(false);
+  expect(egressUnsupported(socks5, legacyEgress)).toBe(true);
+  expect(egressUnsupported(socks4, legacyEgress)).toBe(true);
+
+  // Bridged egress module (supportsSignInEgress returns true for socks5, false for socks4).
+  const bridgedEgress = {
+    supportsSignInEgress: (p) => p?.type === "http" || p?.type === "https" || p?.type === "socks5",
+    signInProxyUrl: () => undefined,
+  };
+  expect(egressUnsupported(null, bridgedEgress)).toBe(false);
+  expect(egressUnsupported(http, bridgedEgress)).toBe(false);
+  expect(egressUnsupported(socks5, bridgedEgress)).toBe(false);
+  expect(egressUnsupported(socks4, bridgedEgress)).toBe(true);
 });

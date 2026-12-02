@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   accountProxyKey,
+  accountProxyNameOf,
   backfillAccountProxies,
   clearAccountProxy,
   createAccountProxySync,
@@ -16,10 +17,13 @@ import {
   providersFile,
   proxyUrlFor,
   readAccountExit,
+  syncProxyDelete,
   syncProxyUpdate,
   syncSignInProxy,
+  withAccountMetaLock,
   writeAccountExit,
   writeAccountProxies,
+  writeAtomic,
 } from "../lib/account-proxies.mjs";
 import {
   accountExitProjection,
@@ -30,7 +34,7 @@ import {
 } from "../lib/account-exit.mjs";
 import { toPlaywrightProxy } from "../lib/browser-launcher.mjs";
 import { signInProxyUrl } from "../lib/signin-egress.mjs";
-import { writeAccountMeta } from "../lib/account-identity.mjs";
+import { accountDir, writeAccountMeta } from "../lib/account-identity.mjs";
 import { createProxyStore } from "../lib/proxies.mjs";
 
 const tempDirs = [];
@@ -1219,4 +1223,244 @@ test("resolveEffectiveAccountExit resolves all providers.json states, fallbacks,
       nativeEntries: [{ key: "k1", email: "native@test" }],
     }),
   ).toBe("native@test");
+});
+
+test("proxyUrlFor serializes token-only proxies (empty username, non-empty password) and round-trips", () => {
+  const url = proxyUrlFor({
+    type: "http",
+    host: "proxy.example",
+    port: 8080,
+    username: "",
+    password: "secret:token/1",
+  });
+  expect(url).toBe("http://:secret%3Atoken%2F1@proxy.example:8080");
+  expect(parseProxyUrl(url)).toEqual({
+    type: "http",
+    host: "proxy.example",
+    port: 8080,
+    username: "",
+    password: "secret:token/1",
+    server: "http://proxy.example:8080",
+  });
+});
+
+test("email-only plugin accounts align across whoOf, syncSignIn, backfill, syncProxyUpdate fallback and resolveAccountProxyName", async () => {
+  const root = await tempDir();
+  const cfg = join(root, "config");
+  const data = join(root, "data");
+  await mkdir(cfg, { recursive: true });
+  await mkdir(data, { recursive: true });
+  await seedProvidersJson(cfg);
+  const env = { MAGPIE_CONFIG_DIR: cfg, MAGPIE_CLEAN_LOGIN_DATA: data };
+
+  expect(accountProxyNameOf({ email: "EmailOnly@Example.com" })).toBe("EmailOnly@Example.com");
+  expect(accountProxyNameOf({ metadata: { email: "Meta@Example.com" } })).toBe("Meta@Example.com");
+  expect(accountProxyNameOf({ accountId: "Named", email: "ignored@example.com" })).toBe("Named");
+
+  const store = createProxyStore({ dataDir: data });
+  const node = await store.create({
+    name: "NodeEmail",
+    type: "http",
+    host: "127.0.0.1",
+    port: 19201,
+    username: "u",
+    password: "p1",
+  });
+
+  // createAccountProxySync.syncSignIn falls back to email when accountId is null.
+  const sync = createAccountProxySync({ env, store, dataDir: data });
+  const signInRes = await sync.syncSignIn({
+    provider: "minimax-code",
+    accountId: null,
+    email: "OnlyEmail@Example.com",
+    proxy: { id: node.id },
+  });
+  expect(signInRes.ok).toBe(true);
+  expect(readProviders(cfg).providers.find((p) => p.id === "minimax-code").accountProxies["onlyemail@example.com"]).toBe(
+    "http://u:p1@127.0.0.1:19201",
+  );
+
+  // backfillAccountProxies uses meta.email when meta.accountId is absent.
+  const ledgerDir = accountDir(env, "minimax-code", "minimax-code#email-backfill");
+  await mkdir(ledgerDir, { recursive: true });
+  await writeAccountMeta(ledgerDir, {
+    version: 1,
+    provider: "minimax-code",
+    key: "minimax-code#email-backfill",
+    accountId: null,
+    email: "BackfillEmail@Example.com",
+    exit: { proxyId: node.id, proxyName: "NodeEmail", type: "http" },
+  });
+  const backfillRes = await backfillAccountProxies({ env, store, dataDir: data });
+  expect(backfillRes.ok).toBe(true);
+  expect(
+    readProviders(cfg).providers.find((p) => p.id === "minimax-code").accountProxies["backfillemail@example.com"],
+  ).toBe("http://u:p1@127.0.0.1:19201");
+
+  // Legacy syncProxyUpdate (without previousUrl) also updates email-only ledgers.
+  await store.update(node.id, { password: "p2" });
+  const updateRes = await syncProxyUpdate({ env, store, proxyId: node.id });
+  expect(updateRes.ok).toBe(true);
+  expect(
+    readProviders(cfg).providers.find((p) => p.id === "minimax-code").accountProxies["backfillemail@example.com"],
+  ).toBe("http://u:p2@127.0.0.1:19201");
+
+  // Signed-out email-only plugin account (no auth/native entries) still resolves via meta.email / meta.metadata.email.
+  expect(
+    resolveAccountProxyName({
+      meta: { accountId: null, email: "SignedOut@Example.com" },
+      key: "minimax-code#email-backfill",
+      authEntries: {},
+      nativeEntries: [],
+    }),
+  ).toBe("SignedOut@Example.com");
+  expect(
+    resolveAccountProxyName({
+      meta: { metadata: { email: "MetaOnly@Example.com" } },
+      key: "minimax-code#meta",
+      authEntries: {},
+      nativeEntries: [],
+    }),
+  ).toBe("MetaOnly@Example.com");
+});
+
+test("syncProxyUpdate and syncProxyDelete update/remove both accountProxies and provider-level entry.proxy", async () => {
+  const root = await tempDir();
+  const cfg = join(root, "config");
+  const data = join(root, "data");
+  await mkdir(cfg, { recursive: true });
+  await mkdir(data, { recursive: true });
+  const env = { MAGPIE_CONFIG_DIR: cfg, MAGPIE_CLEAN_LOGIN_DATA: data };
+
+  const store = createProxyStore({ dataDir: data });
+  const node = await store.create({
+    name: "Edge",
+    type: "http",
+    host: "127.0.0.1",
+    port: 80,
+    username: "",
+    password: "old-secret-token",
+  });
+  const oldUrl = proxyUrlFor(node);
+  expect(oldUrl).toBe("http://:old-secret-token@127.0.0.1:80");
+
+  await writeFile(
+    join(cfg, "providers.json"),
+    `${JSON.stringify(
+      {
+        providers: [
+          {
+            id: "workbuddy",
+            // Canonical equivalent (port 80 omitted) on provider default.
+            proxy: "http://:old-secret-token@127.0.0.1",
+            accountProxies: {
+              alice: oldUrl,
+              bob: "direct",
+              carol: "http://other.example:3128",
+            },
+          },
+          {
+            id: "codex",
+            proxy: "http://other.example:3128",
+            accountProxies: {
+              dave: oldUrl,
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+
+  await store.update(node.id, { password: "new-secret-token", port: 8080 });
+  const updatedRes = await syncProxyUpdate({ env, store, proxyId: node.id, previousUrl: oldUrl });
+  expect(updatedRes.ok).toBe(true);
+  const newUrl = "http://:new-secret-token@127.0.0.1:8080";
+  const afterUpdate = readProviders(cfg);
+  expect(afterUpdate.providers[0].proxy).toBe(newUrl);
+  expect(afterUpdate.providers[0].accountProxies).toEqual({
+    alice: newUrl,
+    bob: "direct",
+    carol: "http://other.example:3128",
+  });
+  expect(afterUpdate.providers[1].proxy).toBe("http://other.example:3128");
+  expect(afterUpdate.providers[1].accountProxies.dave).toBe(newUrl);
+
+  // Deleting the proxy cleans every stale plaintext copy (both entry.proxy and accountProxies).
+  const delRes = await syncProxyDelete({ env, proxyId: node.id, proxyUrl: newUrl });
+  expect(delRes.ok).toBe(true);
+  expect(delRes.reason).toBe("written");
+  const afterDelete = readProviders(cfg);
+  expect(afterDelete.providers[0].proxy).toBeUndefined();
+  expect(afterDelete.providers[0].accountProxies).toEqual({
+    bob: "direct",
+    carol: "http://other.example:3128",
+  });
+  expect(afterDelete.providers[1].proxy).toBe("http://other.example:3128");
+  expect(afterDelete.providers[1].accountProxies).toEqual({});
+});
+
+test("writeAtomic retries transient EPERM/EBUSY without deleting target and cleans up .tmp in finally", async () => {
+  const { readdir } = await import("node:fs/promises");
+  const root = await tempDir();
+  const target = join(root, "providers.json");
+  await writeFile(target, '{"providers":[]}\n', "utf8");
+
+  // 1. Transient EBUSY/EPERM recovers without ever unlinking `target`.
+  let attempts = 0;
+  await writeAtomic(target, '{"providers":[{"id":"ok"}]}\n', {
+    delays: [1, 1, 1],
+    renameFile: async (from, to) => {
+      attempts += 1;
+      // Target remains readable throughout every retry (no ENOENT window).
+      expect(readFileSync(to, "utf8")).toBe('{"providers":[]}\n');
+      if (attempts < 3) {
+        const err = new Error("busy");
+        err.code = attempts === 1 ? "EBUSY" : "EPERM";
+        throw err;
+      }
+      const { rename } = await import("node:fs/promises");
+      return rename(from, to);
+    },
+  });
+  expect(attempts).toBe(3);
+  expect(readFileSync(target, "utf8")).toBe('{"providers":[{"id":"ok"}]}\n');
+  expect((await readdir(root)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+
+  // 2. Permanent failure throws AND cleans up its .tmp file in `finally`.
+  await expect(
+    writeAtomic(target, '{"providers":[{"id":"fail"}]}\n', {
+      delays: [1],
+      renameFile: async () => {
+        const err = new Error("hard failure");
+        err.code = "EIO";
+        throw err;
+      },
+    }),
+  ).rejects.toThrow("hard failure");
+  expect((await readdir(root)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  expect(readFileSync(target, "utf8")).toBe('{"providers":[{"id":"ok"}]}\n');
+});
+
+test("withAccountMetaLock serializes concurrent read-modify-write operations on the same dir", async () => {
+  const root = await tempDir();
+  const dir = join(root, "acct");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, "account.json");
+  await writeFile(file, JSON.stringify({ count: 0 }), "utf8");
+
+  await Promise.all([
+    withAccountMetaLock(dir, async () => {
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      await new Promise((r) => setTimeout(r, 15));
+      await writeFile(file, JSON.stringify({ ...data, first: true, count: data.count + 1 }), "utf8");
+    }),
+    withAccountMetaLock(dir, async () => {
+      const data = JSON.parse(readFileSync(file, "utf8"));
+      await writeFile(file, JSON.stringify({ ...data, second: true, count: data.count + 1 }), "utf8");
+    }),
+  ]);
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ count: 2, first: true, second: true });
 });
