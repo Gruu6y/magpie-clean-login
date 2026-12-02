@@ -16,6 +16,12 @@
 - Linux arm64：本轮只做包体、条目、字体和 checksum 验证，无原生 arm64 启动测试；文档明确保留这个边界。
 - 159 起 `humanize` 已移除；继续传只会产生 `Skipping humanize: removed in 159.0-beta.35` 警告，因此 launcher 不再传该选项。
 
+## 老安装升级门槛
+
+- `findExecutable()` 的浅层优先扫描会先碰到保留下来的 158；不能直接把它当成当前 159 复用，否则状态页一直显示 ready，升级永远不会发生。
+- 当前 pin 有可比对 sha256 时，只复用 `version.json` 记录同一 digest 的可执行文件；记录不同 digest 的旧版本在 `status()` 中视为未安装，`prepare()` 会安装159。匹配安装与显式 URL override 的原有语义不变。
+- 回归测试覆盖 stale 158→159、status+prepare、匹配安装复用和 override；不要为了省事退回单纯的 first-hit 扫描。
+
 ## 可复用环境通路
 
 - Devin CLI 默认云机是 Linux；需要 macOS 时在交互 REPL 用 `/platform` 选择。Git Bash 会改写 `/platform`，print 模式又不能选择；本机可用 Python `pywinpty` ConPTY 驱动 Windows `devin.exe`，方向键后再单独发回车。
