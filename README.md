@@ -29,7 +29,7 @@
 | **npm 包名 / 仓库** | `@gruu6y/page-clean-login` · [GitHub](https://github.com/Gruu6y/magpie-clean-login) |
 | **人类安装入口** | magpie → **Plugins** → **Discover** → **Unofficial** → 搜索 **Clean Login** 安装 |
 | **支持平台** | **Windows x64** · **macOS（Apple Silicon 完整验证 / Intel 尽力支持）** · **Linux x64 / arm64** |
-| **运行时与浏览器** | Bun **≥ 1.4.2**（仅 CLI 可用 Node **≥ 20** 或 Bun **≥ 1.4.2**）；内置一次性下载的精简 Camoufox（`158.0.1-beta.41`，153–176 MB，sha256 校验）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**） |
+| **运行时与浏览器** | Bun **≥ 1.4.2**（仅 CLI 可用 Node **≥ 20** 或 Bun **≥ 1.4.2**）；内置一次性下载的精简 Camoufox（`159.0-beta.43`，161–184 MB，sha256 校验）与 `fpgen` 模型（下载约 **1.56 MB**，解压约 **213 MB**） |
 | **核心页面** | **供应商** · **代理 IP** · **账号** · **资产** · **使用说明**（四语言，自动跟随 magpie 深浅色，开启 `keepAlive` 且切后台自动暂停轮询） |
 | **Agent 一步接入** | 通过 `<dataDir>/service.json` 动态发现服务端口（回退 `3492`）；运行 `clean-login agent` 或 `GET /api/agent`（带 `x-clean-login-token`，变更接口另需 `x-clean-login-client: 1`）获取全量紧凑 JSON 摘要；异步接口支持 `--wait` / `?wait=<ms>` 免轮询 |
 | **核心边界** | 一个账号、一套固定指纹、一条固定出口；**不绕过验证、不替你注册账号、零遥测** |
@@ -96,20 +96,20 @@
 | 宿主 | [magpie](https://usemagpie.ai)（带 Plugins 面板） |
 | 操作系统 | **Windows x64 · macOS（Apple Silicon / Intel）· Linux x64 / arm64** |
 | 运行时 | Bun **≥ 1.4.2**（仅运行随附 CLI 时，Node **≥ 20** 或 Bun **≥ 1.4.2** 均可） |
-| 磁盘空间 | 首次下载 **153–176 MB**（随平台而定）+ **~1.56 MB** `fpgen` 模型压缩包，安装阶段需要约 **1 GB** 可用空间（含浏览器解压、约 **213 MB** `fpgen` 解压后模型与 256 MB 安全余量），仅需一次 |
+| 磁盘空间 | 首次下载 **161–184 MB**（随平台而定）+ **~1.56 MB** `fpgen` 模型压缩包，安装阶段需要约 **1 GB** 可用空间（含浏览器解压、约 **213 MB** `fpgen` 解压后模型与 256 MB 安全余量），仅需一次 |
 | 网络 | 仅用于你显式发起的操作：代理测速、信任分与身份检测、登录浏览器下载、供应商登录 |
 
-各平台精简 Camoufox（`158.0.1-beta.41`，解包前强制校验固定 sha256）实测包体：
+各平台精简 Camoufox（`159.0-beta.43`，解包前强制校验固定 sha256）实测包体：
 
 | 平台与架构 | 压缩包下载 | 解压后大小 | 验证状态 |
 | --- | --- | --- | --- |
-| **Windows x64** (`win32:x64`) | ~176 MB | ~433 MB | 完整验证 |
-| **macOS Apple Silicon** (`darwin:arm64`) | ~154 MB | ~378 MB | 完整验证（含真实 macOS Camoufox + WKWebView E2E，日常推荐） |
-| **macOS Intel** (`darwin:x64`) | ~162 MB | ~398 MB | 尽力支持（Rosetta 2 冒烟通过，按进程架构自动命中） |
-| **Linux x64** (`linux:x64`) | ~159 MB | ~395 MB | 完整验证 |
-| **Linux arm64** (`linux:arm64`) | ~153 MB | ~371 MB | 完整验证 |
+| **Windows x64** (`win32:x64`) | ~184 MB | ~444 MB | 完整验证（真实 headless 页面启动） |
+| **macOS Apple Silicon** (`darwin:arm64`) | ~163 MB | ~386 MB | 完整验证（严格签名校验 + 真实 headless 页面启动） |
+| **macOS Intel** (`darwin:x64`) | ~175 MB | ~409 MB | 完整验证（严格签名校验 + Rosetta 2 headless 页面启动） |
+| **Linux x64** (`linux:x64`) | ~168 MB | ~411 MB | 完整验证（WSL 原生 Linux headless 页面启动） |
+| **Linux arm64** (`linux:arm64`) | ~161 MB | ~386 MB | 包体、字体与校验和已验证；本轮无原生 arm64 主机做启动测试 |
 
-> **macOS 精简包说明：** 精简构建移除了上游 zip 内约 2.1 GB 的 `Camoufox.app/Contents/Resources/fonts/` 多余字体包并保留系统/哨兵字体。为修复删减字体后 `_CodeSignature/CodeResources` 校验失效的问题，macOS 精简 `Camoufox.app` 会执行临时签名重签（`codesign --force --deep --sign -`）并经过 `codesign --verify --deep --strict` 严格校验，插件侧不做 notarize，Gatekeeper 不拦截未带隔离属性的文件。构建脚本见 [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs)，产物校验清单见对应 release 的 `inventory.json`。暂不支持其他架构，需要请提 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)。
+> **macOS 精简包说明：** 精简构建移除了上游 zip 内约 2.1 GB 的 `Camoufox.app/Contents/Resources/fonts/` 多余字体包并保留系统/哨兵字体。为修复删减字体后 `_CodeSignature/CodeResources` 校验失效的问题，macOS 精简 `Camoufox.app` 会执行临时签名重签（`codesign --force --deep --sign -`）并经过 `codesign --verify --deep --strict` 严格校验，插件侧不做 notarize，Gatekeeper 不拦截未带隔离属性的文件。构建脚本见 [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs)，产物校验清单见对应 release 的各平台 `inventory-*.json`。暂不支持其他架构，需要请提 [issue](https://github.com/Gruu6y/magpie-clean-login/issues)。
 
 <a id="install"></a>
 
