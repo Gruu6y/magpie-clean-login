@@ -76,34 +76,34 @@ async function fakeModelInstaller({ dir, onProgress } = {}) {
 
 test("pins one slim asset per platform and derives the disk requirement", () => {
   const win = platformAsset("win32", "x64");
-  expect(win.downloadBytes).toBe(176_170_139);
-  expect(win.extractedBytes).toBe(432_909_728);
-  expect(win.url.endsWith("camoufox-slim-win-x86_64-158.0.1-beta.41.zip")).toBe(true);
-  expect(win.sha256).toBe("07bfbe8148b7b2b6a520074b6766b4aac493c6f2364e4d6af21c31b453026dd1");
+  expect(win.downloadBytes).toBe(184_019_364);
+  expect(win.extractedBytes).toBe(444_409_549);
+  expect(win.url.endsWith("camoufox-slim-win-x86_64-159.0-beta.43.zip")).toBe(true);
+  expect(win.sha256).toBe("ba612e6b2889c0e8088ba4a63e102637ae4c8e72c0d0166dfb84ca0c99526a80");
 
   const lin64 = platformAsset("linux", "x64");
-  expect(lin64.downloadBytes).toBe(158_977_343);
-  expect(lin64.extractedBytes).toBe(394_738_736);
-  expect(lin64.url.endsWith("camoufox-slim-lin-x86_64-158.0.1-beta.41.zip")).toBe(true);
-  expect(lin64.sha256).toBe("e29ce75164fc1a139405c68633d5570befd5e88d9279cc5f5417211a87ed33fd");
+  expect(lin64.downloadBytes).toBe(168_463_397);
+  expect(lin64.extractedBytes).toBe(410_919_159);
+  expect(lin64.url.endsWith("camoufox-slim-lin-x86_64-159.0-beta.43.zip")).toBe(true);
+  expect(lin64.sha256).toBe("39af85e84e6328c836841c92237c8e6017b787dda83f9834e42f73e5a24a28bd");
 
   const linArm = platformAsset("linux", "arm64");
-  expect(linArm.downloadBytes).toBe(152_903_916);
-  expect(linArm.extractedBytes).toBe(371_229_773);
-  expect(linArm.url.endsWith("camoufox-slim-lin-arm64-158.0.1-beta.41.zip")).toBe(true);
-  expect(linArm.sha256).toBe("e17d5a340b1f50f0fb8899d21bb20e44310996c79a1d05a215e404c85ede9cc8");
+  expect(linArm.downloadBytes).toBe(160_957_804);
+  expect(linArm.extractedBytes).toBe(385_584_895);
+  expect(linArm.url.endsWith("camoufox-slim-lin-arm64-159.0-beta.43.zip")).toBe(true);
+  expect(linArm.sha256).toBe("7e598cfc8eccf41863cb298faf4f61ace3b5094c4c719270359c133308a29075");
 
   const macArm = platformAsset("darwin", "arm64");
-  expect(macArm.downloadBytes).toBe(153_691_113);
-  expect(macArm.extractedBytes).toBe(377_713_579);
-  expect(macArm.url.endsWith("camoufox-slim-mac-arm64-158.0.1-beta.41.zip")).toBe(true);
-  expect(macArm.sha256).toBe("516f3953623abda2790c42fe5685c5dc46b992bccede95b147ec478b91185381");
+  expect(macArm.downloadBytes).toBe(163_358_865);
+  expect(macArm.extractedBytes).toBe(385_962_048);
+  expect(macArm.url.endsWith("camoufox-slim-mac-arm64-159.0-beta.43.zip")).toBe(true);
+  expect(macArm.sha256).toBe("81ed3128b3f2211e2bd429a6343ee2d44017dd1d632d61ce42f5a37844f42ce4");
 
   const macX64 = platformAsset("darwin", "x64");
-  expect(macX64.downloadBytes).toBe(161_709_470);
-  expect(macX64.extractedBytes).toBe(397_653_777);
-  expect(macX64.url.endsWith("camoufox-slim-mac-x86_64-158.0.1-beta.41.zip")).toBe(true);
-  expect(macX64.sha256).toBe("e9e47eb0ea0c640a89c4d27d3d09057233873c4e574dc3c9013183b812c05bfb");
+  expect(macX64.downloadBytes).toBe(174_550_505);
+  expect(macX64.extractedBytes).toBe(408_889_058);
+  expect(macX64.url.endsWith("camoufox-slim-mac-x86_64-159.0-beta.43.zip")).toBe(true);
+  expect(macX64.sha256).toBe("bff9dcf5a9b3f71372abefa93abfa88549ff50f76d407b7f52bd509e7f49a0e6");
 
   for (const asset of [win, lin64, linArm, macArm, macX64]) expect(asset.sha256).toMatch(/^[0-9a-f]{64}$/);
   expect(platformAsset("win32", "arm64")).toBeNull();
@@ -112,15 +112,15 @@ test("pins one slim asset per platform and derives the disk requirement", () => 
   expect(MODEL_EXTRACTED_BYTES).toBe(213_104_823);
   expect(DISK_MARGIN_BYTES).toBe(256 * 1024 * 1024);
   expect(requiredDiskBytes("linux", "x64")).toBe(
-    158_977_343 + 394_738_736 + MODEL_DOWNLOAD_BYTES + MODEL_EXTRACTED_BYTES + DISK_MARGIN_BYTES,
+    168_463_397 + 410_919_159 + MODEL_DOWNLOAD_BYTES + MODEL_EXTRACTED_BYTES + DISK_MARGIN_BYTES,
   );
   expect(requiredDiskBytes("darwin", "arm64")).toBe(
-    153_691_113 + 377_713_579 + MODEL_DOWNLOAD_BYTES + MODEL_EXTRACTED_BYTES + DISK_MARGIN_BYTES,
+    163_358_865 + 385_962_048 + MODEL_DOWNLOAD_BYTES + MODEL_EXTRACTED_BYTES + DISK_MARGIN_BYTES,
   );
   expect(requiredDiskBytes("win32", "x64")).toBe(
-    176_170_139 + 432_909_728 + MODEL_DOWNLOAD_BYTES + MODEL_EXTRACTED_BYTES + DISK_MARGIN_BYTES,
+    184_019_364 + 444_409_549 + MODEL_DOWNLOAD_BYTES + MODEL_EXTRACTED_BYTES + DISK_MARGIN_BYTES,
   );
-  expect(requiredDiskBytes("win32", "x64")).toBe(1_092_184_717);
+  expect(requiredDiskBytes("win32", "x64")).toBe(1_111_533_763);
   // An unsupported platform prices the asset at zero; prepare() still refuses
   // with unsupported_platform before the disk check is consulted.
   expect(requiredDiskBytes("win32", "arm64")).toBe(
@@ -130,8 +130,8 @@ test("pins one slim asset per platform and derives the disk requirement", () => 
 });
 
 // macOS slim assets measured on a Devin macOS 26.6.2 Apple Silicon VM from the
-// upstream camoufox-158.0.1-beta.41 zips; digests recorded in the release's
-// inventory.json. The (platform, arch) -> asset contract is covered by the
+// upstream camoufox-159.0-beta.43 zips; digests recorded in the release's
+// per-platform inventory JSON files. The (platform, arch) -> asset contract is covered by the
 // per-platform table test above; this test covers the resolver behaviour.
 test("resolveBrowserAsset selects per platform and resolves null unsupported", () => {
   const mac = resolveBrowserAsset({}, "darwin", "arm64");

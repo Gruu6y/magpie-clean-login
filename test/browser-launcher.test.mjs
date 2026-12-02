@@ -92,7 +92,7 @@ test("the launch input pins the persistent profile and the fingerprint", () => {
   expect(input.launch.fingerprint).toBe(identity);
   expect(input.launch.canvas_noise).toBe(true);
   expect(input.launch.enable_cache).toBe(true);
-  expect(input.launch.humanize).toBe(true);
+  expect(input.launch).not.toHaveProperty("humanize");
   expect(input.launch.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
   // No proxy means no proxy, no webrtc block override, and no geoip lookup.
   expect("proxy" in input.launch).toBe(false);
@@ -221,7 +221,7 @@ test("openSignInBrowser passes the pin and the profile to camoufox", async () =>
   expect(calls.launchOptions.fingerprint).toBe(identity);
   expect(calls.launchOptions.canvas_noise).toBe(true);
   expect(calls.launchOptions.enable_cache).toBe(true);
-  expect(calls.launchOptions.humanize).toBe(true);
+  expect(calls.launchOptions).not.toHaveProperty("humanize");
   expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0 });
   expect(calls.launchOptions.executable_path).toBe(join(dir, "camoufox.exe"));
   expect(calls.newBrowser.persistent_context).toBe(true);
@@ -1617,7 +1617,7 @@ test("openSignInBrowser with purpose='account' allows empty or about:blank URL a
     expect(calls.launchOptions.fingerprint).toBe(identity);
     expect(calls.launchOptions.canvas_noise).toBe(true);
     expect(calls.launchOptions.enable_cache).toBe(true);
-    expect(calls.launchOptions.humanize).toBe(true);
+    expect(calls.launchOptions).not.toHaveProperty("humanize");
     expect(calls.launchOptions.proxy).toEqual({
       server: "http://127.0.0.1:41001",
       username: "bridge-u",

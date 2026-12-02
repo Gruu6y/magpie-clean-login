@@ -29,7 +29,7 @@ If you only use one account, magpie alone is enough. If you maintain several acc
 | **npm package / repo** | `@gruu6y/page-clean-login` · [GitHub](https://github.com/Gruu6y/magpie-clean-login) |
 | **Install (humans)** | magpie → **Plugins** → **Discover** → **Unofficial** → install **Clean Login** |
 | **Platforms** | **Windows x64** · **macOS (Apple Silicon fully verified / Intel best-effort)** · **Linux x64 / arm64** |
-| **Runtime & browser** | Bun **≥ 1.4.2** (CLI alone works on Node **≥ 20** or Bun **≥ 1.4.2**); built-in one-time slim Camoufox (`158.0.1-beta.41`, 153–176 MB, sha256-verified) + `fpgen` model (~**1.56 MB** download, ~**213 MB** unpacked) |
+| **Runtime & browser** | Bun **≥ 1.4.2** (CLI alone works on Node **≥ 20** or Bun **≥ 1.4.2**); built-in one-time slim Camoufox (`159.0-beta.43`, 161–184 MB, sha256-verified) + `fpgen` model (~**1.56 MB** download, ~**213 MB** unpacked) |
 | **Core pages** | **Providers** · **Proxy IPs** · **Accounts** · **Assets** · **Guide** (4 languages, live-synced to magpie light/dark theme, `keepAlive` enabled with visibility-aware polling pause) |
 | **Agent one-step entry** | Dynamic port discovery via `<dataDir>/service.json` (fallback `http://127.0.0.1:3492`); run `clean-login agent` or `GET /api/agent` (with `x-clean-login-token`, plus `x-clean-login-client: 1` on state-changing routes) for a compact JSON snapshot; async endpoints support `--wait` / `?wait=<ms>` without polling loops |
 | **Hard boundary** | One account, one pinned fingerprint, one exit — **bypasses no verification, registers no accounts, zero telemetry** |
@@ -96,20 +96,20 @@ Clean Login fills that exact gap:
 | Host | [magpie](https://usemagpie.ai) with the Plugins panel |
 | OS | **Windows x64 · macOS (Apple Silicon / Intel) · Linux x64 / arm64** |
 | Runtime | Bun **≥ 1.4.2** (the bundled CLI alone runs on Node **≥ 20** or Bun **≥ 1.4.2**) |
-| Disk space | **153–176 MB** browser download depending on platform + **~1.56 MB** `fpgen` model archive; ~**1 GB** free space during initial setup (extracted browser + **~213 MB** unpacked `fpgen` model + 256 MB safety margin), once |
+| Disk space | **161–184 MB** browser download depending on platform + **~1.56 MB** `fpgen` model archive; ~**1 GB** free space during initial setup (extracted browser + **~213 MB** unpacked `fpgen` model + 256 MB safety margin), once |
 | Network | Only for actions you explicitly trigger: proxy tests, trust-score & identity checks, login browser download, and provider sign-ins |
 
-Measured slim Camoufox (`158.0.1-beta.41`, verified against a pinned sha256 before extraction) sizes per platform:
+Measured slim Camoufox (`159.0-beta.43`, verified against a pinned sha256 before extraction) sizes per platform:
 
 | Platform & arch | Archive download | Extracted size | Support status |
 | --- | --- | --- | --- |
-| **Windows x64** (`win32:x64`) | ~176 MB | ~433 MB | Fully verified |
-| **macOS Apple Silicon** (`darwin:arm64`) | ~154 MB | ~378 MB | Fully verified (real macOS Camoufox + WKWebView E2E; recommended) |
-| **macOS Intel** (`darwin:x64`) | ~162 MB | ~398 MB | Best-effort (Rosetta 2 smoke-tested; picked automatically by process arch) |
-| **Linux x64** (`linux:x64`) | ~159 MB | ~395 MB | Fully verified |
-| **Linux arm64** (`linux:arm64`) | ~153 MB | ~371 MB | Fully verified |
+| **Windows x64** (`win32:x64`) | ~184 MB | ~444 MB | Fully verified (real headless page launch) |
+| **macOS Apple Silicon** (`darwin:arm64`) | ~163 MB | ~386 MB | Fully verified (strict signature check + real headless page launch) |
+| **macOS Intel** (`darwin:x64`) | ~175 MB | ~409 MB | Fully verified (strict signature check + Rosetta 2 headless page launch) |
+| **Linux x64** (`linux:x64`) | ~168 MB | ~411 MB | Fully verified (native Linux headless page launch in WSL) |
+| **Linux arm64** (`linux:arm64`) | ~161 MB | ~386 MB | Archive, font, and checksum verified; no native arm64 host was available for this round's launch test |
 
-> **macOS slim archive note:** The slim build removes ~2.1 GB of bundled extra fonts under `Camoufox.app/Contents/Resources/fonts/` from the upstream zip while keeping the stock sentinel/system fonts. Because stripping fonts invalidates `_CodeSignature/CodeResources`, the macOS slim `Camoufox.app` is ad-hoc re-signed (`codesign --force --deep --sign -`) and strictly verified (`codesign --verify --deep --strict`), without Apple notarization; Gatekeeper does not block downloads without quarantine attributes. See [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs) for the build script and the release's `inventory.json` for checksum provenance. Other architectures are not supported yet — open an [issue](https://github.com/Gruu6y/magpie-clean-login/issues) if you need one.
+> **macOS slim archive note:** The slim build removes ~2.1 GB of bundled extra fonts under `Camoufox.app/Contents/Resources/fonts/` from the upstream zip while keeping the stock sentinel/system fonts. Because stripping fonts invalidates `_CodeSignature/CodeResources`, the macOS slim `Camoufox.app` is ad-hoc re-signed (`codesign --force --deep --sign -`) and strictly verified (`codesign --verify --deep --strict`), without Apple notarization; Gatekeeper does not block downloads without quarantine attributes. See [`scripts/build-slim-artifact.mjs`](scripts/build-slim-artifact.mjs) for the build script and the release's per-platform `inventory-*.json` files for checksum provenance. Other architectures are not supported yet — open an [issue](https://github.com/Gruu6y/magpie-clean-login/issues) if you need one.
 
 <a id="install"></a>
 
