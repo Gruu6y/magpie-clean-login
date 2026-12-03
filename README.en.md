@@ -173,7 +173,7 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 
 ![Accounts page: filter by provider, A/B/C/D verdict legend, pinned fingerprints, and last sign-in exits](assets/screenshot-accounts-en.png)
 
-- **Identity check:** Click **Check** → **Start check** on a row. Clean Login opens `who.1ms.dog` inside that account's pinned fingerprint and exit, returning grades **`A`–`F`** (including **A Clean · ready to use / B Usable · some traces / C Change the exit / D Do not use this exit**, plus lower grades `E`/`F`). On `C`–`F`, switch to a cleaner exit and sign in again.
+- **Identity check:** Click **Check** → **Start check** on a row. Clean Login opens `who.1ms.dog` inside that account's pinned fingerprint and exit, returning grades **`A`–`F`** (including **A Clean · ready to use / B Usable · some traces / C Change the exit / D Do not use this exit**, plus lower grades `E`/`F`). On `C`–`F`, switch to a cleaner exit and sign in again. On a desktop the check opens an isolated **headed browser window** that closes as soon as the verdict is read; on display-less Linux it runs headless. When the site detects a headless browser and refuses a verdict, the job fails with `headless_detected` — retry headed (the default on desktops, or `--headed` on the CLI).
 - **Normal re-login vs. Renew fingerprint:** An ordinary sign-in again **reuses the old fingerprint**. Only clicking **Renew fingerprint** draws a new fingerprint and removes the old browser profile (and only after preflight checks and browser launch readiness succeed, so failures never corrupt the old profile); the account and credentials stay intact.
 
 > **Disclaimer:** `who.1ms.dog` is a third-party second opinion — **it is not a provider risk-control verdict and not a fingerprint score built by this plugin.**
@@ -271,7 +271,7 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 | | `signin status [--wait ms]` / `signin code <code>` / `signin cancel` | Inspect status / submit one-time code / cancel sign-in |
 | | `native start --provider ID [--proxy ID\|direct] [--account KEY] [--rotate] [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | Drive a magpie built-in provider sign-in (`codex` / `copilot` / `gemini`) inside the isolated browser |
 | **Browser & checks** | `env [--wait ms]` / `env prepare [--wait ms]` / `env cancel` | Check, start, or cancel one-time login browser download |
-| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--wait ms]` | Inspect, start (`check run`), or cancel an account's `who.1ms.dog` identity check (`A`–`F` grade) |
+| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--headed\|--headless] [--wait ms]` | Inspect, start (`check run`), or cancel an account's `who.1ms.dog` identity check (`A`–`F` grade; `--headed`/`--headless` override the window-mode default) |
 | **Market & report** | `market status` / `market install <package>` | Check market install job / install a provider plugin from magpie's catalog |
 | | `report --provider ID [--note TEXT] [--language LANG]` | Generate a scrubbed issue report body for a provider |
 

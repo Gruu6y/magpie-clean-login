@@ -480,6 +480,7 @@ export default {
   checkErrorLaunchFailed: "The isolated browser did not start. The install directory may be in use or a file may be missing.",
   checkErrorLaunchTimeout: "The isolated browser took too long to start.",
   checkErrorPageTimeout: "who.1ms.dog did not return a verdict in time. The site may be slow or the exit may have swallowed the request.",
+  checkErrorHeadlessDetected: "The identity page detected a headless browser and refused to return a verdict. Retry on a system with a display (an isolated window opens automatically); CLI users can pass --headed. Headless Linux servers cannot pass this site's check.",
   checkErrorVerdictMissing: "who.1ms.dog did not return a verdict this time.",
   checkErrorCancelled: "The check was cancelled, so it produced no verdict.",
   checkErrorProxyNotFound: "The selected proxy no longer exists. Choose another exit.",

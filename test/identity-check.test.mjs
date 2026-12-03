@@ -93,6 +93,10 @@ async function harness(overrides = {}) {
     },
     timeoutMs: overrides.timeoutMs ?? 5000,
     now: () => CHECKED_AT,
+    // Pin the platform so the default-headless assertions below hold on any
+    // host OS: linux without DISPLAY/WAYLAND_DISPLAY is the only combination
+    // that defaults to headless.
+    platform: overrides.platform ?? "linux",
     launchBrowser:
       overrides.launchBrowser ??
       (async (args) => {
@@ -235,13 +239,14 @@ test("an unknown launch code maps to launch_failed", async () => {
 test("a page timeout writes no history", async () => {
   const { controller, checks, pending } = await harness({ timeoutMs: 5 });
   await controller.start({ provider: "workbuddy", key: "workbuddy" });
-  // Never resolve the launcher result: the withTimeout guard fires.
+  // Never resolve the launcher result: the withTimeout guard fires after
+  // effectiveTimeout + HOST_REPORT_GRACE_MS of real time.
   await controller.whenSettled();
   expect(controller.status().job.state).toBe("error");
   expect(controller.status().job.errorCode).toBe("page_timeout");
   expect(checks).toHaveLength(0);
   pending.resolve({ text: VERDICT_TEXT });
-});
+}, 10_000);
 
 test("a launcher rejection writes no history", async () => {
   const { controller, checks, pending } = await harness();
@@ -402,6 +407,72 @@ test("close marks a pending run cancelled and closes the window", async () => {
   expect(checks).toHaveLength(0);
 });
 
+test("the headless default follows the platform and explicit values always win", async () => {
+  // 1. Explicit headless: false reaches the launcher verbatim.
+  {
+    const { controller, launches, pending } = await harness();
+    await controller.start({ provider: "workbuddy", key: "workbuddy", headless: false });
+    expect(launches[0].headless).toBe(false);
+    pending.resolve({ text: VERDICT_TEXT });
+    await controller.whenSettled();
+  }
+
+  // 2. Explicit headless: true reaches the launcher even on win32.
+  {
+    const { controller, launches, pending } = await harness({ platform: "win32" });
+    await controller.start({ provider: "workbuddy", key: "workbuddy", headless: true });
+    expect(launches[0].headless).toBe(true);
+    pending.resolve({ text: VERDICT_TEXT });
+    await controller.whenSettled();
+  }
+
+  // 3. Windows without an explicit value opens a headed window.
+  {
+    const { controller, launches, pending } = await harness({ platform: "win32" });
+    await controller.start({ provider: "workbuddy", key: "workbuddy" });
+    expect(launches[0].headless).toBe(false);
+    pending.resolve({ text: VERDICT_TEXT });
+    await controller.whenSettled();
+  }
+
+  // 4. Linux with a display also opens a headed window.
+  {
+    const { controller, launches, env, pending } = await harness();
+    env.DISPLAY = ":0";
+    await controller.start({ provider: "workbuddy", key: "workbuddy" });
+    expect(launches[0].headless).toBe(false);
+    pending.resolve({ text: VERDICT_TEXT });
+    await controller.whenSettled();
+  }
+
+  // 5. Linux without any display stays headless (the harness default).
+  {
+    const { controller, launches, pending } = await harness();
+    await controller.start({ provider: "workbuddy", key: "workbuddy" });
+    expect(launches[0].headless).toBe(true);
+    pending.resolve({ text: VERDICT_TEXT });
+    await controller.whenSettled();
+  }
+});
+
+test("a headless_detected launcher rejection writes no history and closes the browser", async () => {
+  const { controller, checks, closed, pending } = await harness();
+  await controller.start({ provider: "workbuddy", key: "workbuddy" });
+  pending.reject(
+    Object.assign(new Error("The identity page detected a headless browser."), {
+      code: "headless_detected",
+      status: 502,
+    }),
+  );
+  await controller.whenSettled();
+  const job = controller.status().job;
+  expect(job.state).toBe("error");
+  expect(job.errorCode).toBe("headless_detected");
+  expect(checks).toHaveLength(0);
+  expect(closed.count).toBe(1);
+  expect(controller.status().browserOpen).toBe(false);
+});
+
 test("a completed check always closes its headless browser and clears browserOpen", async () => {
   // Reproduces P0-4: previously measure() never closed handle on success,
   // leaving status().browserOpen === true and causing renew-hosting to fail
@@ -419,7 +490,7 @@ test("a completed check always closes its headless browser and clears browserOpe
 });
 
 test("error, timeout, and unreadable verdict all close the headless browser and clear browserOpen", async () => {
-  // 1. Timeout
+  // 1. Timeout (real clock: effectiveTimeout + HOST_REPORT_GRACE_MS)
   const timedOut = await harness({ timeoutMs: 5 });
   await timedOut.controller.start({ provider: "workbuddy", key: "workbuddy" });
   await timedOut.controller.whenSettled();

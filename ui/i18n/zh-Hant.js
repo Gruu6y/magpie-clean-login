@@ -479,6 +479,7 @@ export default {
   checkErrorLaunchFailed: "隔離瀏覽器沒起來，通常是安裝目錄被佔用或檔案缺失。",
   checkErrorLaunchTimeout: "隔離瀏覽器啟動逾時。",
   checkErrorPageTimeout: "who.1ms.dog 沒有在限定時間內給出判定。可能是站點慢，也可能是出口把請求吞了。",
+  checkErrorHeadlessDetected: "這個身份檢測頁辨識出無頭瀏覽器並拒絕給出判定。請在有圖形介面的系統上重試（會自動開啟一個隔離視窗）；指令列使用者可加 --headed；無顯示的 Linux 伺服器無法通過該站的檢測。",
   checkErrorVerdictMissing: "who.1ms.dog 這次沒有給出判定。",
   checkErrorCancelled: "檢測已取消，因此沒有產生判定。",
   checkErrorProxyNotFound: "所選代理已不存在，請換一個出口。",

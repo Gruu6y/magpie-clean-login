@@ -363,6 +363,34 @@ test("native, proxy, env and check commands map to the right routes", async () =
   expect(fake.calls[2].body).toEqual({ text: "https://callback/?code=abc" });
 });
 
+test("check run sends headless:false for --headed and headless:true for --headless", async () => {
+  const fake = fakeFetch({});
+  const r = runner(fake);
+  const args = ["--token", TOKEN];
+  await r.run(["check", "run", "workbuddy", "workbuddy", "--headed", ...args]);
+  expect(fake.calls[0]).toMatchObject({
+    method: "POST",
+    path: "/api/accounts/workbuddy/workbuddy/check",
+    body: { headless: false },
+  });
+  await r.run(["check", "run", "workbuddy", "workbuddy", "--headless", "--proxy", "p1", ...args]);
+  expect(fake.calls[1].body).toEqual({ proxyId: "p1", headless: true });
+  // Neither flag: the body must not carry a headless field at all, so the
+  // service default applies.
+  await r.run(["check", "run", "workbuddy", "workbuddy", ...args]);
+  expect(fake.calls[2].body).toEqual({});
+  expect("headless" in fake.calls[2].body).toBe(false);
+});
+
+test("check run rejects --headed and --headless together before any request", async () => {
+  const fake = fakeFetch({});
+  const r = runner(fake);
+  await expect(
+    r.run(["check", "run", "workbuddy", "workbuddy", "--headed", "--headless", "--token", TOKEN]),
+  ).rejects.toMatchObject({ code: "bad_flags" });
+  expect(fake.calls).toEqual([]);
+});
+
 test("--raw emits one line and help never opens a connection", async () => {
   const fake = fakeFetch({ "/api/health": { ok: true } });
   const r = runner(fake);
@@ -1109,7 +1137,7 @@ test("check status, run [--proxy] [--wait] and cancel map to the check routes", 
 
   const help = usage();
   expect(help).toContain("check status <provider> <key> [--wait ms]");
-  expect(help).toContain("check run <provider> <key> [--proxy ID] [--wait ms]");
+  expect(help).toContain("check run <provider> <key> [--proxy ID] [--headed | --headless] [--wait ms]");
   expect(help).toContain("check cancel <provider> <key>");
 });
 
