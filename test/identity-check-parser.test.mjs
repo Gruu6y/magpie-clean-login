@@ -124,6 +124,93 @@ test("waitForIdentityVerdict ignores a page that throws while closing", async ()
   expect(result).toBeNull();
 });
 
+const HEADLESS_MARKER_TEXT = [
+  "自动化检测",
+  "自动化痕迹",
+  "无头浏览器",
+  "检测到浏览器正在以无头模式运行",
+].join("\n");
+
+function fakeClock(start = 0) {
+  let clock = start;
+  return {
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+  };
+}
+
+test("waitForIdentityVerdict throws headless_detected on timeout when the page shows both markers", async () => {
+  const page = { evaluate: async () => HEADLESS_MARKER_TEXT };
+  const { now, sleep } = fakeClock();
+  await expect(
+    waitForIdentityVerdict(page, {
+      timeoutMs: 300,
+      intervalMs: 100,
+      now,
+      sleep,
+      headless: true,
+    }),
+  ).rejects.toMatchObject({
+    code: "headless_detected",
+    status: 502,
+    name: "IdentityCheckError",
+  });
+});
+
+test("waitForIdentityVerdict with headless:false never raises headless_detected even with both markers", async () => {
+  const page = { evaluate: async () => HEADLESS_MARKER_TEXT };
+  const { now, sleep } = fakeClock();
+  const result = await waitForIdentityVerdict(page, {
+    timeoutMs: 300,
+    intervalMs: 100,
+    now,
+    sleep,
+    headless: false,
+  });
+  expect(result).toBeNull();
+});
+
+test("waitForIdentityVerdict times out to null when only one marker is present", async () => {
+  for (const text of [
+    "自动化痕迹\n和普通浏览器一致",
+    "无头浏览器\n没有任何自动化报告",
+  ]) {
+    const page = { evaluate: async () => text };
+    const { now, sleep } = fakeClock();
+    const result = await waitForIdentityVerdict(page, {
+      timeoutMs: 200,
+      intervalMs: 100,
+      now,
+      sleep,
+      headless: true,
+    });
+    expect(result).toBeNull();
+  }
+});
+
+test("waitForIdentityVerdict returns the verdict even when the markers appeared earlier", async () => {
+  const verdict = [
+    "网站眼中的你",
+    "你多半是中国人",
+    "浏览器指纹 ID",
+    "60fcf071·b5edbc6e",
+    "评分 B",
+  ].join("\n");
+  const polls = [HEADLESS_MARKER_TEXT, HEADLESS_MARKER_TEXT, verdict];
+  const page = { evaluate: async () => polls.shift() ?? "" };
+  const { now, sleep } = fakeClock();
+  const result = await waitForIdentityVerdict(page, {
+    timeoutMs: 10_000,
+    intervalMs: 100,
+    now,
+    sleep,
+    headless: true,
+  });
+  expect(result).toBe(verdict);
+});
+
 test("the check constants describe the whole lifecycle", () => {
   expect(CHECK_STATES).toEqual(["idle", "launching", "checking", "done", "error", "cancelled"]);
   expect(CHECK_URL).toBe("https://who.1ms.dog/zh-cn/");

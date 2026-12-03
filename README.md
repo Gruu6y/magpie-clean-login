@@ -173,7 +173,7 @@
 
 ![账号页：按供应商筛选、A/B/C/D 判定图例、每个账号固定的指纹、上次登录的地区与出口](assets/screenshot-accounts.png)
 
-- **身份检测**：点行内 **检测** → **开始检测**，插件会用该账号固定的指纹通过指定出口访问第三方站点 `who.1ms.dog`，返回 **`A`–`F` 评级**（其中 `A 干净·可以用 / B 可用·有痕迹 / C 建议换出口 / D 不要用这个出口`，以及更低等级 `E`/`F`）。拿到 `C`–`F` 建议换出口重登。
+- **身份检测**：点行内 **检测** → **开始检测**，插件会用该账号固定的指纹通过指定出口访问第三方站点 `who.1ms.dog`，返回 **`A`–`F` 评级**（其中 `A 干净·可以用 / B 可用·有痕迹 / C 建议换出口 / D 不要用这个出口`，以及更低等级 `E`/`F`）。拿到 `C`–`F` 建议换出口重登。检测会在桌面打开一个隔离的**有头浏览器窗口**，读完判定即关闭；无显示环境的 Linux 则为无头。站点识别无头浏览器并拒绝出判定时会报 `headless_detected`，此时改用有头（页面默认即有头，CLI 加 `--headed`）重试。
 - **普通重登 vs 更换指纹**：普通的「重新登录」会**沿用旧指纹**；只有点 **更换指纹** 才会抽一套新指纹重登并删除旧浏览器配置（且仅在前置检查与浏览器启动就绪后才替换，失败不会破坏旧配置），账号和凭据都会保留。
 
 > **免责口径：** `who.1ms.dog` 是第三方站点的第二意见，**不等于供应商风控结论，也不是本插件自建的指纹评分。**
@@ -271,7 +271,7 @@
 | | `signin status [--wait ms]` / `signin code <code>` / `signin cancel` | 查询登录状态 / 提交一次性验证码 / 取消登录 |
 | | `native start --provider ID [--proxy ID\|direct] [--account KEY] [--rotate] [--wait ms]` / `native status [--wait ms]` / `native paste <text>` / `native cancel` | 驱动 magpie 原生供应商登录（`codex` / `copilot` / `gemini` 等，支持指定出口、续用/轮换身份与粘贴回调） |
 | **环境与检测** | `env [--wait ms]` / `env prepare [--wait ms]` / `env cancel` | 查询、启动或取消一次性登录浏览器下载 |
-| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--wait ms]` | 查询、启动（`check run`）或取消账号 `who.1ms.dog` 身份检测（返回 `A`–`F` 评级） |
+| | `check [status\|run\|cancel] <provider> <key> [--proxy ID] [--headed\|--headless] [--wait ms]` | 查询、启动（`check run`）或取消账号 `who.1ms.dog` 身份检测（返回 `A`–`F` 评级；`--headed`/`--headless` 覆盖窗口模式默认） |
 | **市场与反馈** | `market status` / `market install <package>` | 查询市场安装任务 / 从 magpie 市场安装供应商插件 |
 | | `report --provider ID [--note TEXT] [--language LANG]` | 生成脱敏的供应商问题报告正文 |
 

@@ -196,7 +196,7 @@ test("PATCH rejects a bad note and an unknown account", async () => {
   expect((await missing.json()).error).toBe("not_found");
 });
 
-test("POST /check starts a headless check and GET polls the same job", async () => {
+test("POST /check starts with the service-default window mode and GET polls the same job", async () => {
   const before = launches.length;
   const res = await api("POST", "/api/accounts/workbuddy/workbuddy/check", { proxyId: null });
   expect(res.status).toBe(202);
@@ -207,7 +207,13 @@ test("POST /check starts a headless check and GET polls the same job", async () 
   expect(body.job.key).toBe("workbuddy");
   expect(body.job.proxyId).toBeNull();
   expect(launches).toHaveLength(before + 1);
-  expect(launches.at(-1).headless).toBe(true);
+  // No headless field in the body: the service default applies — headed on a
+  // desktop (win32/darwin always have a display), headless only on Linux
+  // without DISPLAY/WAYLAND_DISPLAY. On Windows a DISPLAY may be set by the
+  // shell but never decides the mode.
+  const expectedDefault =
+    process.platform === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+  expect(launches.at(-1).headless).toBe(expectedDefault);
   expect(launches.at(-1).url).toBe("https://who.1ms.dog/zh-cn/");
   expect(launches.at(-1).profileDir).toBe(join(accountPath, "check-profile"));
 
@@ -239,6 +245,27 @@ test("POST /check with an unknown proxy id is a 404", async () => {
   const res = await api("POST", "/api/accounts/workbuddy/workbuddy/check", { proxyId: "no-such-proxy" });
   expect(res.status).toBe(404);
   expect((await res.json()).error).toBe("not_found");
+});
+
+test("POST /check passes an explicit headless through to the launcher", async () => {
+  for (const headless of [true, false]) {
+    const started = await api("POST", "/api/accounts/workbuddy/workbuddy/check", { headless });
+    expect(started.status).toBe(202);
+    expect(launches.at(-1).headless).toBe(headless);
+    // Settle this run the same way the other tests do so the next start is
+    // free and no history is written.
+    await api("POST", "/api/accounts/workbuddy/workbuddy/check/cancel", {});
+    pending.resolve({ text: VERDICT_TEXT });
+    await Bun.sleep(10);
+  }
+});
+
+test("POST /check rejects a non-boolean headless with 400 invalid_headless", async () => {
+  for (const headless of ["yes", 1, null]) {
+    const res = await api("POST", "/api/accounts/workbuddy/workbuddy/check", { headless });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe("invalid_headless");
+  }
 });
 
 test("the check routes reject other methods", async () => {

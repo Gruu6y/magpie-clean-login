@@ -189,6 +189,7 @@ test("every new string exists in all four language tables", () => {
     "checkErrorBrowserMissing", "checkErrorExecutableMissing",
     "checkErrorIdentityMissing", "checkErrorLaunchFailed",
     "checkErrorLaunchTimeout", "checkErrorPageTimeout",
+    "checkErrorHeadlessDetected",
     "checkErrorVerdictMissing", "checkErrorCancelled",
     "checkErrorProxyNotFound", "checkErrorAccountNotFound",
     "checkErrorCheckBusy", "checkErrorInternal", "checkErrorUnknown",

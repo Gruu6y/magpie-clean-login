@@ -293,6 +293,85 @@ test("identity-check host flushes identity verdict before closing handle and exi
   expect(handle.closeCount).toBe(1);
 });
 
+test("identity-check host forwards payload.headless into waitForVerdict", async () => {
+  const proc = makeFakeProc();
+  const handle = makeFakeHandle();
+  const verdictCalls = [];
+  await runIdentityCheckHost({
+    proc,
+    readPayload: async () => ({ timeoutMs: 1000, headless: false }),
+    openBrowser: async () => handle,
+    waitForVerdict: async (page, options) => {
+      verdictCalls.push(options);
+      return "网站眼中的你\n评分 B";
+    },
+    send: async () => {},
+    exit: () => {},
+  });
+  expect(verdictCalls).toHaveLength(1);
+  expect(verdictCalls[0]).toMatchObject({ timeoutMs: 1000, headless: false });
+});
+
+test("identity-check host passes through headless_detected but keeps other throws as page_timeout", async () => {
+  // 1. headless_detected keeps its code and status across IPC.
+  {
+    const proc = makeFakeProc();
+    const handle = makeFakeHandle();
+    const messages = [];
+    const exits = [];
+    await runIdentityCheckHost({
+      proc,
+      readPayload: async () => ({ timeoutMs: 1000, headless: true }),
+      openBrowser: async () => handle,
+      waitForVerdict: async () => {
+        const err = new Error("The identity page detected a headless browser.");
+        err.code = "headless_detected";
+        err.status = 502;
+        throw err;
+      },
+      send: async (msg) => messages.push(msg),
+      exit: (code) => exits.push(code),
+    });
+    expect(messages).toEqual([
+      { type: "ready", pid: 4242 },
+      {
+        type: "error",
+        code: "headless_detected",
+        status: 502,
+        message: "The identity page detected a headless browser.",
+      },
+    ]);
+    expect(handle.closeCount).toBe(1);
+    expect(exits).toEqual([0]);
+  }
+
+  // 2. An undiagnosed throw still collapses to page_timeout.
+  {
+    const proc = makeFakeProc();
+    const handle = makeFakeHandle();
+    const messages = [];
+    await runIdentityCheckHost({
+      proc,
+      readPayload: async () => ({ timeoutMs: 1000 }),
+      openBrowser: async () => handle,
+      waitForVerdict: async () => {
+        const err = new Error("target crashed");
+        err.code = "something_unexpected";
+        err.status = 502;
+        throw err;
+      },
+      send: async (msg) => messages.push(msg),
+      exit: () => {},
+    });
+    expect(messages[1]).toEqual({
+      type: "error",
+      code: "page_timeout",
+      status: 502,
+      message: "target crashed",
+    });
+  }
+});
+
 // ---------- score-browser-host unit tests ----------
 
 test("score host exits on pre-launch disconnect and cleans up on mid-launch disconnect", async () => {

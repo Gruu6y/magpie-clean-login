@@ -5963,6 +5963,7 @@ const checkErrorKeys = {
   launch_failed: "checkErrorLaunchFailed",
   launch_timeout: "checkErrorLaunchTimeout",
   page_timeout: "checkErrorPageTimeout",
+  headless_detected: "checkErrorHeadlessDetected",
   verdict_missing: "checkErrorVerdictMissing",
   cancelled: "checkErrorCancelled",
   proxy_not_found: "checkErrorProxyNotFound",

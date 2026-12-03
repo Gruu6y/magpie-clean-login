@@ -479,6 +479,7 @@ export default {
   checkErrorLaunchFailed: "隔離ブラウザーが起動しませんでした。インストール先が使用中かファイルが不足している可能性があります。",
   checkErrorLaunchTimeout: "隔離ブラウザーの起動がタイムアウトしました。",
   checkErrorPageTimeout: "who.1ms.dog が時間内に判定を返しませんでした。サイトが遅いか、出口がリクエストを失った可能性があります。",
+  checkErrorHeadlessDetected: "判定ページがヘッドレスブラウザを検出し、判定を返しませんでした。ディスプレイのある環境で再試行してください（隔離ウィンドウが自動で開きます）。CLI では --headed を指定できます。ディスプレイのない Linux サーバーではこのサイトの検査を通過できません。",
   checkErrorVerdictMissing: "who.1ms.dog から今回は判定を取得できませんでした。",
   checkErrorCancelled: "判定はキャンセルされたため、判定結果はありません。",
   checkErrorProxyNotFound: "選択したプロキシは存在しません。別の出口を選んでください。",
