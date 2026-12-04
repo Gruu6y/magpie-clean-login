@@ -13,6 +13,7 @@ import {
   AccountBrowserError,
   createAccountBrowserController,
   normalizeOpenUrl,
+  providerHomeUrl,
 } from "../lib/account-browser.mjs";
 import { SignInBrowserError } from "../lib/browser-launcher.mjs";
 import { ImpitNativeError } from "../lib/impit-native.mjs";
@@ -160,6 +161,53 @@ test("normalizeOpenUrl rejects non-strings, unsafe schemes, malformed URLs, and 
     expect(caught.code).toBe("invalid_url");
     expect(caught.status).toBe(400);
   }
+});
+
+// ---------- provider landing pages ----------
+
+test("providerHomeUrl returns curated landing pages and null for unknown providers", () => {
+  expect(providerHomeUrl("loomy")).toBe("https://loomy.xunfei.cn/");
+  expect(providerHomeUrl("  WorkBuddy  ")).toBe("https://copilot.tencent.com/");
+  expect(providerHomeUrl("zcode-start")).toBe("https://zcode.z.ai/");
+  expect(providerHomeUrl("openai")).toBeNull();
+  expect(providerHomeUrl("")).toBeNull();
+  expect(providerHomeUrl(undefined)).toBeNull();
+});
+
+test("open defaults to the provider landing page; an explicit URL or about:blank always wins", async () => {
+  const { env, configDir } = await makeWorkspace();
+  await writeProviders(configDir, {
+    providers: [
+      { id: "loomy", proxy: "direct", accountProxies: { "alice@example.com": "direct" } },
+      { id: "openai", proxy: "direct", accountProxies: { "alice@example.com": "direct" } },
+    ],
+  });
+  await seedAccount(env, { provider: "loomy", key: "loomy#1" });
+  await seedAccount(env, { provider: "loomy", key: "loomy#2" });
+  await seedAccount(env, { provider: "loomy", key: "loomy#3" });
+  await seedAccount(env, { provider: "openai", key: "openai#1" });
+  const { launcher, launches } = makeFakeLauncher();
+  const ctrl = createAccountBrowserController({
+    env,
+    resolveExecutable: async () => "/fake/camoufox",
+    launchBrowser: launcher,
+  });
+
+  // No URL supplied -> the provider's curated landing page.
+  await ctrl.open({ provider: "loomy", key: "loomy#1" });
+  expect(launches[0].args.url).toBe("https://loomy.xunfei.cn/");
+
+  // Explicit URL -> never rewritten by the mapping.
+  await ctrl.open({ provider: "loomy", key: "loomy#2", url: "https://example.com/console" });
+  expect(launches[1].args.url).toBe("https://example.com/console");
+
+  // Explicit about:blank -> the caller keeps a blank tab on purpose.
+  await ctrl.open({ provider: "loomy", key: "loomy#3", url: "about:blank" });
+  expect(launches[2].args.url).toBe("about:blank");
+
+  // Unmapped provider -> historical about:blank default.
+  await ctrl.open({ provider: "openai", key: "openai#1" });
+  expect(launches[3].args.url).toBe("about:blank");
 });
 
 // ---------- validation, account lookup, read-only identity, missing executable ----------

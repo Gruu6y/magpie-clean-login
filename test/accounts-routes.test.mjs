@@ -1271,7 +1271,7 @@ describe("account browser routes and mutexes", () => {
         browser: { open: false, openedAt: null, exit: null, exitChanged: false },
       });
 
-      // POST open with empty body opens about:blank with pinned identity & Proxy A.
+      // POST open with empty body opens the provider's curated landing page with pinned identity & Proxy A.
       const openedRes = await req("POST", "/api/accounts/workbuddy/workbuddy/browser");
       expect(openedRes.status).toBe(200);
       const openedBody = await openedRes.json();
@@ -1286,7 +1286,7 @@ describe("account browser routes and mutexes", () => {
         proxyName: "BrowserExitA",
       });
       expect(launchCalls).toHaveLength(1);
-      expect(launchCalls[0].opts.url).toBe("about:blank");
+      expect(launchCalls[0].opts.url).toBe("https://copilot.tencent.com/");
       expect(launchCalls[0].opts.purpose).toBe("account");
       expect(launchCalls[0].opts.headless).toBe(false);
 
