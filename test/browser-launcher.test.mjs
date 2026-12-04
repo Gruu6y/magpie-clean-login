@@ -251,6 +251,11 @@ test("openSignInBrowser passes the pin and the profile to camoufox", async () =>
   expect(calls.launchOptions.fingerprint).toBe(identity);
   expect(calls.launchOptions.canvas_noise).toBe(true);
   expect(calls.launchOptions.enable_cache).toBe(true);
+  // The bundled uBlock Origin's EasyPrivacy list blocks the risk-control
+  // handshake scripts sign-in pages depend on (jd.com: `||gias.jd.com/js/td.js`
+  // and `||cactus.jd.com^`), so "get the SMS code" silently never opens the
+  // slider. The login browser must not load the blocker (issue #162).
+  expect(calls.launchOptions.exclude_addons).toEqual(["UBO"]);
   expect(calls.launchOptions).not.toHaveProperty("humanize");
   expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
   expect(calls.launchOptions.executable_path).toBe(join(dir, "camoufox.exe"));
@@ -358,6 +363,8 @@ test("openSignInBrowser carries the proxy and geoip through", async () => {
   expect(calls.launchOptions).not.toHaveProperty("block_webrtc");
   expect(calls.launchOptions.firefox_user_prefs).toEqual({ "permissions.default.geo": 0, "network.proxy.failover_direct": false });
   expect(calls.launchOptions.geoip).toBe(true);
+  // The bundled blocker stays excluded behind a proxy, too (issue #162).
+  expect(calls.launchOptions.exclude_addons).toEqual(["UBO"]);
 });
 
 test("openSignInBrowser fails closed for a proxied legacy browser", async () => {
