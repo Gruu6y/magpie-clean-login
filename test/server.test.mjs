@@ -927,6 +927,14 @@ test("startServer({ env }) builds the plugin scanner from the caller's env", { t
   const config = join(root, "magpie-config");
   const pkg = join(config, "plugins", "node_modules", "@seam", "seam-provider");
   await mkdir(pkg, { recursive: true });
+  // A custom-named scoped plugin is admitted through the same evidence magpie
+  // itself writes on install: the installed-plugin registry plugins.json.
+  // Without it the package is indistinguishable from a plugin's transitive
+  // scoped dependency (issue #164) and must not be imported.
+  await writeFile(
+    join(config, "plugins.json"),
+    JSON.stringify({ plugins: [{ spec: "@seam/seam-provider" }] }),
+  );
   await writeFile(
     join(pkg, "package.json"),
     JSON.stringify({ name: "@seam/seam-provider", main: "index.mjs" }),
