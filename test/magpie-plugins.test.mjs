@@ -325,6 +325,22 @@ test("scanMagpiePlugins runs the runtime with -e, a timeout and the resolved roo
 test("scanMagpiePlugins finds providers in every scope under node_modules", async () => {
   const dir = mkdtempSync(join(tmpdir(), "clean-login-scan-"));
   try {
+    // A custom-named scoped package (no magpie manifest field, no opencode-/
+    // magpie- prefix) is admitted exactly the way magpie itself knows it:
+    // through the installed-plugin registry <config>/plugins.json that
+    // `magpie plugin add` maintains. Without that evidence the package is
+    // indistinguishable from a plugin's own scoped transitive dependency
+    // (the @aws-sdk/@smithy/@earendil-works noise of issue #164), so the
+    // registry is the admission path this fixture pins.
+    writeFileSync(
+      join(dir, "plugins.json"),
+      JSON.stringify({
+        plugins: [
+          { spec: "@magpie-community/pkg-a" },
+          { spec: "@roadkid/pkg-b@latest" },
+        ],
+      }),
+    );
     for (const [scope, pkg, id] of [
       ["@magpie-community", "pkg-a", "alpha"],
       ["@roadkid", "pkg-b", "loomy"],
@@ -417,6 +433,21 @@ test("a package without a name degrades to itself, never to a failed scan", asyn
     writeFileSync(
       join(exploding, "index.mjs"),
       `export const F = async () => { throw new Error("factory exploded"); };\n`,
+    );
+
+    // The good and nameless packages are custom-named scoped packages, which
+    // are indistinguishable from a plugin's transitive dependencies without
+    // evidence. magpie's installed-plugin registry is that evidence: the
+    // explosion fixture has no registry entry and no admission shape, so it
+    // is never even imported (the strongest isolation possible). A non-npm
+    // spec (github:user/browser) carries no reliable package name, so the
+    // scan also matches the basename of the spec text — the directory name
+    // the package lands in.
+    writeFileSync(
+      join(dir, "plugins.json"),
+      JSON.stringify({
+        plugins: [{ spec: "@scope/good-auth" }, { spec: "github:user/browser" }],
+      }),
     );
 
     const scan = await scanMagpiePlugins({ env: { MAGPIE_CONFIG_DIR: dir }, timeoutMs: 15000 });
@@ -598,6 +629,232 @@ test("a child error or timeout degrades to unavailable without throwing", async 
     expect(scan.available).toBe(false);
     expect(scan.providers).toEqual([]);
     expect(typeof scan.error).toBe("string");
+  }
+});
+
+// Regression for the diagnosis gap: Node's execFile error starts with
+// "Command failed:" followed by the runtime path and the ENTIRE child
+// program, which is what used to land in the scan error — completely
+// undiagnosable. The scan error must name the exit shape and the child's own
+// stderr instead, and must never echo the child source.
+test("a child failure reports the exit and stderr, never the child program", async () => {
+  const killed = Object.assign(
+    new Error("Command failed: C:\\bun.exe -e import { readdirSync } SENTINEL-CHILD-SOURCE"),
+    { killed: true, signal: "SIGKILL" },
+  );
+  const exec = fakeExecFile((_f, _a, _o, callback) => callback(killed, "", "TypeError: undefined is not an object\n    at agentLoop"));
+  const scan = await scanMagpiePlugins({ execFile: exec });
+  expect(scan.available).toBe(false);
+  expect(scan.error).toContain("SIGKILL");
+  expect(scan.error).toContain("agentLoop");
+  expect(scan.error).not.toContain("SENTINEL-CHILD-SOURCE");
+  expect(scan.error.length).toBeLessThanOrEqual(500);
+
+  // A spawn-level failure (no exit shape at all) keeps the real message.
+  const missing = Object.assign(new Error("spawn C:\\missing\\bun.exe ENOENT"), { code: "ENOENT" });
+  const exec2 = fakeExecFile((_f, _a, _o, callback) => callback(missing));
+  const scan2 = await scanMagpiePlugins({ execFile: exec2 });
+  expect(scan2.error).toContain("ENOENT");
+});
+
+// Issue #164, root cause one: scoped packages used to pass admission
+// unconditionally, so a provider plugin's own transitive dependencies
+// (@aws-sdk/*, @smithy/*, @earendil-works/pi-agent-core — 46 non-plugin
+// packages on the reporter's machine) were all imported and every exported
+// function called as if it were a magpie factory. Admission is now a positive
+// test; a scoped package must carry evidence (magpie's installed-plugin
+// registry, a direct dependency entry, a magpie manifest field or an
+// opencode-/magpie- name), exactly like an unscoped one.
+test("scoped transitive dependencies are never imported", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clean-login-scoped-noise-"));
+  try {
+    const root = join(dir, "plugins", "node_modules");
+    const marker = join(dir, "noise-imported.txt");
+
+    // The real provider plugin pi-workbuddy-hub stands in for: custom name,
+    // registered in magpie's plugins.json like every `magpie plugin add`.
+    const hub = join(root, "pi-workbuddy-hub");
+    mkdirSync(hub, { recursive: true });
+    writeFileSync(join(hub, "package.json"), JSON.stringify({ name: "pi-workbuddy-hub", type: "module", main: "./index.mjs" }));
+    writeFileSync(
+      join(hub, "index.mjs"),
+      `export const Hub = async () => ({ auth: { provider: "workbuddy", methods: [{ type: "oauth", label: "WorkBuddy account (browser)", authorize: async () => {} }] } });\n`,
+    );
+    writeFileSync(
+      join(dir, "plugins.json"),
+      JSON.stringify({ plugins: [{ spec: "pi-workbuddy-hub@latest" }] }),
+    );
+
+    // Its transitive noise: scoped packages in the same node_modules that are
+    // NOT magpie plugins. Any import writes the marker — a passing scan must
+    // leave the marker absent.
+    for (const noise of [
+      ["@earendil-works", "pi-agent-core"],
+      ["@aws-sdk", "client-sso"],
+      ["@smithy", "core"],
+      ["@anthropic-ai", "sdk"],
+    ]) {
+      const p = join(root, noise[0], noise[1]);
+      mkdirSync(p, { recursive: true });
+      writeFileSync(join(p, "package.json"), JSON.stringify({ name: noise.join("/"), type: "module", main: "./index.mjs" }));
+      writeFileSync(
+        join(p, "index.mjs"),
+        [
+          `import { writeFileSync } from "node:fs";`,
+          `writeFileSync(${JSON.stringify(marker)}, ${JSON.stringify(noise.join("/"))});`,
+          `export const agentLoop = async () => { throw new Error("must never be called"); };`,
+          "",
+        ].join("\n"),
+      );
+    }
+
+    const scan = await scanMagpiePlugins({ env: { MAGPIE_CONFIG_DIR: dir }, timeoutMs: 15000 });
+    expect(scan.available).toBe(true);
+    expect(scan.providers.map((provider) => provider.id)).toEqual(["workbuddy"]);
+    expect(scan.providers[0].methods[0]).toMatchObject({ category: "browser", runnable: true });
+    expect(existsSync(marker)).toBe(false);
+    // Nothing failed, so nothing may be reported as a scan error.
+    expect(scan.error).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Issue #164, root cause two: a rejection thrown in an UNAWAITED async flow
+// escapes the per-factory try/catch entirely — that is what killed or wedged
+// the child. Process-level handlers now attribute it to the package and let
+// the scan finish, so one badly written plugin costs itself at most, never
+// the providers already found.
+test("a rejection escaping an unawaited factory flow costs only its own plugin", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clean-login-rejection-"));
+  try {
+    const root = join(dir, "plugins", "node_modules");
+
+    const good = join(root, "opencode-good-auth");
+    mkdirSync(good, { recursive: true });
+    writeFileSync(join(good, "package.json"), JSON.stringify({ name: "opencode-good-auth", type: "module", main: "./index.mjs" }));
+    writeFileSync(
+      join(good, "index.mjs"),
+      `export const F = async () => ({ auth: { provider: "good", methods: [{ type: "oauth", label: "Good (browser)", authorize: async () => {} }] } });\n`,
+    );
+
+    // The bad plugin resolves valid hooks and then throws out of an unawaited
+    // promise — exactly what pi-agent-core's agentLoop did from [eval]:126.
+    const bad = join(root, "opencode-bad-auth");
+    mkdirSync(bad, { recursive: true });
+    writeFileSync(join(bad, "package.json"), JSON.stringify({ name: "opencode-bad-auth", type: "module", main: "./index.mjs" }));
+    writeFileSync(
+      join(bad, "index.mjs"),
+      [
+        `export const F = async () => {`,
+        `  (async () => { throw new TypeError("undefined is not an object (evaluating 'context.messages')"); })();`,
+        `  return { auth: { provider: "bad", methods: [] } };`,
+        `};`,
+        "",
+      ].join("\n"),
+    );
+
+    const scan = await scanMagpiePlugins({ env: { MAGPIE_CONFIG_DIR: dir }, timeoutMs: 15000 });
+    expect(scan.available).toBe(true);
+    expect(scan.providers.map((provider) => provider.id).sort()).toEqual(["bad", "good"]);
+    // The escaping rejection is surfaced as a bounded diagnostic instead of
+    // wedging or killing the scan. It fires after the scan moves on, so it
+    // cannot be attributed to the bad plugin by name — but it must never
+    // blame the good one either, and the failure text itself names the cause.
+    expect(scan.error || "").toContain("rejection");
+    expect(scan.error || "").toContain("context.messages");
+    expect(scan.error || "").not.toContain("opencode-good-auth");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Issue #164, root cause three: a factory whose promise never settles used to
+// pin the child before process.exit(0), so the event loop — kept alive by the
+// plugin's own streams — never ended and the parent's SIGKILL lost EVERY
+// provider. The per-factory budget now isolates the hang and the scan still
+// reports the providers it found, including the hung plugin's own hooks when
+// they arrived in time (they cannot: a hung factory yields nothing). Here the
+// hung plugin is scanned before the good one alphabetically? — directory order
+// does not matter: the race, not the ordering, is what unblocks the scan.
+test("a factory that never settles times out without losing the other providers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clean-login-hang-"));
+  try {
+    const root = join(dir, "plugins", "node_modules");
+
+    const good = join(root, "magpie-good");
+    mkdirSync(good, { recursive: true });
+    writeFileSync(join(good, "package.json"), JSON.stringify({ name: "magpie-good", type: "module", main: "./index.mjs" }));
+    writeFileSync(
+      join(good, "index.mjs"),
+      `export const F = async () => ({ auth: { provider: "good", methods: [] } });\n`,
+    );
+
+    // The hanging factory never settles AND keeps the event loop alive — the
+    // exact wedge pi-agent-core produced. The scan budget (timeoutMs - 2s)
+    // would fire the deadline; the per-factory budget (budget/3) fires first.
+    const hung = join(root, "magpie-hung");
+    mkdirSync(hung, { recursive: true });
+    writeFileSync(join(hung, "package.json"), JSON.stringify({ name: "magpie-hung", type: "module", main: "./index.mjs" }));
+    writeFileSync(
+      join(hung, "index.mjs"),
+      [
+        `export const F = () => new Promise(() => { setInterval(() => {}, 1000); });`,
+        "",
+      ].join("\n"),
+    );
+
+    // timeoutMs 6000 -> scan budget 4000ms, factory budget ~1333ms. Without
+    // the race the child would hang to 4000 and the deadline would finalize
+    // with only the packages scanned before the hang.
+    const scan = await scanMagpiePlugins({ env: { MAGPIE_CONFIG_DIR: dir }, timeoutMs: 6000 });
+    expect(scan.available).toBe(true);
+    expect(scan.providers.map((provider) => provider.id)).toEqual(["good"]);
+    expect(scan.error || "").toContain("magpie-hung");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Partial results survive a wedged child: progressive snapshots are written
+// per package, so even when the parent has to SIGKILL the scan, stdout up to
+// the wedge still parses instead of degrading every provider card.
+test("a killed child still yields the progressive snapshots it wrote", async () => {
+  const snapshot = JSON.stringify({ available: true, providers: [{ id: "cursor", methods: [] }] });
+  const killed = Object.assign(new Error("Command failed: -e …"), { killed: true, signal: "SIGKILL" });
+  const exec = fakeExecFile((_f, _a, _o, callback) => callback(killed, `${snapshot}\n`, ""));
+  const scan = await scanMagpiePlugins({ execFile: exec });
+  expect(scan.available).toBe(true);
+  expect(scan.providers.map((provider) => provider.id)).toEqual(["cursor"]);
+  // The kill is still reported — an incomplete scan must not look clean —
+  // but the providers it did find are kept.
+  expect(scan.error).toContain("SIGKILL");
+});
+
+// magpie's installed-plugin registry also admits a custom-named scoped
+// package whose manifest name differs from its directory (a directory-renamed
+// install), because both names are matched.
+test("a directory-renamed registered scoped plugin is admitted", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "clean-login-renamed-"));
+  try {
+    const p = join(dir, "plugins", "node_modules", "@vendor", "renamed-dir");
+    mkdirSync(p, { recursive: true });
+    writeFileSync(
+      join(p, "package.json"),
+      JSON.stringify({ name: "@vendor/original-name", type: "module", main: "./index.mjs" }),
+    );
+    writeFileSync(
+      join(p, "index.mjs"),
+      `export const F = async () => ({ auth: { provider: "renamed", methods: [] } });\n`,
+    );
+    writeFileSync(
+      join(dir, "plugins.json"),
+      JSON.stringify({ plugins: [{ spec: "@vendor/original-name@^2" }] }),
+    );
+    const scan = await scanMagpiePlugins({ env: { MAGPIE_CONFIG_DIR: dir }, timeoutMs: 15000 });
+    expect(scan.providers.map((provider) => provider.id)).toEqual(["renamed"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
