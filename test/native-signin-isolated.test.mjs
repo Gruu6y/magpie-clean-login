@@ -15,6 +15,25 @@ import { CLIENT_HEADER, TOKEN_HEADER, startServer } from "../lib/server.mjs";
 
 const tempDirs = [];
 
+// The sign-in pipeline settles through promise chains and file writes, so a
+// fixed 10–40 ms sleep is not enough on a loaded Windows CI runner: the same
+// test passes on macOS/Linux and on a quiet Windows box, then flakes red on
+// main. Poll for the observable state instead of sleeping a guess.
+async function waitFor(condition, { timeoutMs = 5000, intervalMs = 10 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      if (await condition()) return;
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+  }
+  if (lastError) throw lastError;
+  throw new Error(`waitFor timed out after ${timeoutMs}ms`);
+}
+
 async function makeTempDir(prefix = "clean-login-native-isolated-") {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -146,7 +165,7 @@ test("launchSignInBrowser forwards callbackCapture/redirectUri over stdin and in
   expect(parsedPayload.redirectUri).toBe("http://127.0.0.1:1455/auth/callback");
 
   child.emit("message", { type: "callback", url: "http://127.0.0.1:1455/auth/callback?code=xyz" });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await waitFor(() => capturedCallbacks.length === 1);
   expect(capturedCallbacks).toEqual(["http://127.0.0.1:1455/auth/callback?code=xyz"]);
   await handle.close();
 });
@@ -324,19 +343,21 @@ test("server POST /api/native-signin validates proxy/account, launches Camoufox 
 
     // Simulate magpie stdout printing link, user completing OAuth in Camoufox, and callback capture.
     serverChildren[0].stdout.write("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\n");
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    expect(browserLaunches).toHaveLength(1);
+    await waitFor(() => browserLaunches.length === 1);
     expect(browserLaunches[0].proxy.password).toBe("secret-password");
 
     browserLaunches[0].onCallback("http://127.0.0.1:1455/auth/callback?code=finalcode&state=s9");
     serverChildren[0].stdout.write("Paste its whole address here:");
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await waitFor(() => serverChildren[0].written.length === 1);
     expect(serverChildren[0].written).toEqual(["http://127.0.0.1:1455/auth/callback?code=finalcode&state=s9\n"]);
 
     serverChildren[0].emit("close", 0);
-    await new Promise((resolve) => setTimeout(resolve, 15));
-    expect(browserClosed).toBe(1);
+    await waitFor(() => browserClosed === 1);
 
+    await waitFor(async () => {
+      const statusJson = await (await api("GET", "/api/native-signin")).json();
+      return statusJson.flow.state === "done";
+    });
     const statusJson = await (await api("GET", "/api/native-signin")).json();
     expect(statusJson.flow.state).toBe("done");
     expect(statusJson.flow.accountKey).toBe(existingKey);
@@ -460,8 +481,7 @@ test("server default nativeSignIn wiring rotates identity, launches Camoufox, au
     expect(startRes.status).toBe(202);
 
     children[0].stdout.write("https://auth.openai.com/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\n");
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(launches).toHaveLength(1);
+    await waitFor(() => launches.length === 1);
     expect(launches[0].executablePath).toBe(fakeExe);
     expect(launches[0].callbackCapture).toBe(true);
     expect(launches[0].proxy.password).toBe("pw");
@@ -469,13 +489,19 @@ test("server default nativeSignIn wiring rotates identity, launches Camoufox, au
 
     launches[0].onCallback("http://127.0.0.1:1455/auth/callback?code=c999");
     children[0].stdout.write("Paste its whole address here:");
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await waitFor(() => children[0].written.length === 1);
     expect(children[0].written).toEqual(["http://127.0.0.1:1455/auth/callback?code=c999\n"]);
 
     children[0].emit("close", 0);
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(closed).toBe(1);
+    // The finish path closes the browser and runs the ledger/proxy sync as
+    // file I/O before the flow reaches "done", which can take far longer than
+    // any fixed sleep on a loaded Windows CI runner.
+    await waitFor(() => closed === 1);
 
+    await waitFor(async () => {
+      const status = await (await api("GET", "/api/native-signin")).json();
+      return status.flow.state === "done";
+    });
     const status = await (await api("GET", "/api/native-signin")).json();
     expect(status.flow.state).toBe("done");
     expect(status.flow.accountKey).toBe(key);
