@@ -121,6 +121,8 @@ Measured slim Camoufox (`159.0-beta.43`, verified against a pinned sha256 before
 2. Find **Clean Login** by **Gruu6y** and click **Install** (click **Retry** if the catalog has not synced yet).
 3. Open **Clean Login** from the left sidebar.
 
+> **About magpie's local rule check notices:** On the plugin detail card, magpie's static scanner lists network API calls ("Network access"). Every hit comes from expected core features (one-time browser setup download, local SOCKS5 proxy bridge, sign-in egress routing, proxy probing, and local `/api/*` UI calls) — see the file-by-file breakdown under [Privacy, data paths, and environment variables](#privacy).
+
 ### About the `@gruu6y/page-clean-login` npm package
 
 - Every tagged release `vX.Y.Z` is automatically published to npm as [`@gruu6y/page-clean-login`](https://www.npmjs.com/package/@gruu6y/page-clean-login) ([version history / Tags](https://github.com/Gruu6y/magpie-clean-login/tags)).
@@ -358,6 +360,18 @@ All `/api/*` routes require `x-clean-login-token: <token>`, and **state-changing
   - Market catalog is read from `~/.cache/magpie/`; per-account exits sync to `~/.config/magpie/providers.json`.
   - Login browser and fingerprint model cache: Windows `%LOCALAPPDATA%/magpie-clean-login/camoufox` · macOS `~/Library/Caches/magpie-clean-login/camoufox` · Linux `$XDG_CACHE_HOME/magpie-clean-login/camoufox`.
 - **Credential safety:** Proxy passwords stay local and are never returned to the UI or written to logs; a per-process random page token gates all API routes, and the page only renders inside magpie's sandboxed frame.
+
+### Magpie local rule check ("Network access" notices)
+
+Magpie's built-in static plugin check lists "Network access" (`Network`) hits on the files below. Every call serves an explicit user-initiated action — there is zero background telemetry or phone-home traffic:
+
+| Flagged file | Flagged calls | Actual purpose |
+| --- | --- | --- |
+| [`lib/browser-environment.mjs`](lib/browser-environment.mjs) | `fetch` / `client.fetch` (4 sites) | Used only during one-time **Prepare browser** setup to download the `fpgen` fingerprint model (with progress streaming) and the GeoIP `.mmdb` database (direct, proxy, and `impit` proxy fallback branches). |
+| [`lib/local-proxy-bridge.mjs`](lib/local-proxy-bridge.mjs) | `net.connect`, `http.request` | On-demand local `127.0.0.1` HTTP-to-SOCKS5 bridge that connects to your configured upstream SOCKS5 proxy and forwards isolated-browser and sign-in traffic over that tunnel. |
+| [`lib/signin-egress.mjs`](lib/signin-egress.mjs) | `fetch` wrapper | Routes non-loopback OAuth `authorize()` / `callback()` requests through the account's chosen proxy exit during sign-in and hosted renewal only. |
+| [`lib/proxy-test.mjs`](lib/proxy-test.mjs) | `net.connect` | Runs TCP/TLS connectivity and latency probes through your configured proxy only when you click **Test** or **Test all**. |
+| [`ui/app.js`](ui/app.js) | `fetch` | Frontend UI calling this plugin's own local loopback `/api/*` routes with the per-process random token. |
 
 ### Environment variables
 
