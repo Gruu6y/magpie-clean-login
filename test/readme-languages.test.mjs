@@ -206,3 +206,20 @@ test("both READMEs still document renewing a fingerprint", async () => {
   expect(zh).toContain("沿用旧指纹");
   expect(en).toContain("reuses the old fingerprint");
 });
+
+test("both READMEs explain every file flagged as network access by magpie's local rule check", () => {
+  expect(zh).toContain("本地规则检查");
+  expect(en).toContain("local rule check");
+  const flaggedFiles = [
+    "lib/browser-environment.mjs",
+    "lib/local-proxy-bridge.mjs",
+    "lib/signin-egress.mjs",
+    "lib/proxy-test.mjs",
+    "ui/app.js",
+  ];
+  for (const file of flaggedFiles) {
+    expect(existsSync(join(root, file)), file).toBe(true);
+    expect(zh).toContain(`[\`${file}\`](${file})`);
+    expect(en).toContain(`[\`${file}\`](${file})`);
+  }
+});
