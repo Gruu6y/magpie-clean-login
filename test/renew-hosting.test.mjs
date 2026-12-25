@@ -3,7 +3,7 @@
 // and no test ever opens a browser: the sign-in controller is a fake that
 // records what it was asked to do.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +19,7 @@ import {
   leadForLifetime,
   offView,
 } from "../lib/renew-hosting.mjs";
-import { accountDir, writeAccountMeta } from "../lib/account-identity.mjs";
+import { accountDir, readAccountMeta, writeAccountMeta } from "../lib/account-identity.mjs";
 import { createSignInFlow } from "../lib/signin-flow.mjs";
 
 const PROVIDER = "workbuddy";
@@ -61,6 +61,8 @@ async function setup({
   currentExit = null,
   proxyRecord = null,
   ledgerMethod = null,
+  hostable = undefined,
+  methodCategory = undefined,
   signIn = fakeSignIn(),
   now = () => BASE,
   ...options
@@ -80,6 +82,8 @@ async function setup({
       ...(lastLogin ? { lastLogin } : {}),
       ...(currentExit ? { exit: currentExit } : {}),
       ...(ledgerMethod ? { methodLabel: ledgerMethod } : {}),
+      ...(hostable !== undefined ? { hostable } : {}),
+      ...(methodCategory !== undefined ? { methodCategory } : {}),
     });
   }
   if (withIdentity) {
@@ -118,16 +122,33 @@ test("offView is off and carries no history", () => {
   expect(view.pausedReason).toBeNull();
 });
 
-test("an account with no policy reads as off, and nothing is enabled by default", async () => {
+test("an eligible account with no persisted policy defaults to watching without writing renew-hosting.json", async () => {
   const ctx = await setup();
   try {
+    const view = await ctx.hosting.viewOf(PROVIDER, KEY);
+    expect(view.enabled).toBe(true);
+    expect(view.state).toBe("watching");
+    expect(view.pausedReason).toBeNull();
+    expect(view.expiresAt).toBe(BASE - 10 * 60 * 1000);
+
     const inspect = await ctx.hosting.inspect(PROVIDER, KEY);
-    expect(inspect.hosting.enabled).toBe(false);
-    expect(inspect.hosting.state).toBe("off");
+    expect(inspect.hosting.enabled).toBe(true);
+    expect(inspect.hosting.state).toBe("watching");
+    expect(inspect.hosting.expiresAt).toBe(BASE - 10 * 60 * 1000);
     expect(inspect.eligible).toBe(true);
     expect(inspect.reason).toBeNull();
+
     const snapshot = await ctx.hosting.snapshot();
-    expect(snapshot.accounts).toEqual([]);
+    expect(snapshot.accounts).toHaveLength(1);
+    expect(snapshot.accounts[0]).toMatchObject({
+      provider: PROVIDER,
+      key: KEY,
+      enabled: true,
+      state: "watching",
+      pausedReason: null,
+      expiresAt: BASE - 10 * 60 * 1000,
+    });
+    expect(existsSync(ctx.file)).toBe(false);
     expect(ctx.signIn.calls).toEqual([]);
   } finally {
     await cleanup(ctx);
@@ -386,16 +407,40 @@ test("disable turns the policy off and keeps the history", async () => {
   }
 });
 
-test("runNow refuses an account that was never enabled", async () => {
+test("runNow materializes an unpersisted eligible account and refuses explicitly disabled, paused, or ineligible accounts", async () => {
   const ctx = await setup();
   try {
+    // Eligible account with no policy file yet is default-on, so manual runNow works.
+    const started = await ctx.hosting.runNow(PROVIDER, KEY);
+    expect(started.ok).toBe(true);
+    await ctx.hosting.whenIdle();
+    expect(ctx.signIn.calls).toHaveLength(1);
+    const stored = JSON.parse(readFileSync(ctx.file, "utf8"));
+    expect(stored.accounts).toHaveLength(1);
+    expect(stored.accounts[0].enabled).toBe(true);
+    expect(stored.accounts[0].autoEnabled).toBe(false);
+
+    // Explicit opt-out via disable() blocks runNow with not_enabled.
+    await ctx.hosting.disable(PROVIDER, KEY);
     await expect(ctx.hosting.runNow(PROVIDER, KEY)).rejects.toMatchObject({
       code: "not_enabled",
       status: 409,
     });
-    expect(ctx.signIn.calls).toEqual([]);
+    expect(ctx.signIn.calls).toHaveLength(1);
   } finally {
     await cleanup(ctx);
+  }
+
+  // Unpersisted ineligible account refuses with its eligibility error code.
+  const apiCtx = await setup({ type: "api" });
+  try {
+    await expect(apiCtx.hosting.runNow(PROVIDER, KEY)).rejects.toMatchObject({
+      code: "not_renewable",
+      status: 409,
+    });
+    expect(apiCtx.signIn.calls).toEqual([]);
+  } finally {
+    await cleanup(apiCtx);
   }
 });
 
@@ -584,14 +629,30 @@ test("tick still renews a credential that is already expired", async () => {
   }
 });
 
-test("tick never renews an account that was not enabled", async () => {
+test("tick renews an unpersisted eligible account by default and skips explicitly disabled accounts", async () => {
   const ctx = await setup({ expiresAt: BASE - 1000 });
   try {
     const result = await ctx.hosting.tick();
-    expect(result.ran).toBe(false);
-    expect(ctx.signIn.calls).toEqual([]);
+    expect(result).toEqual({ ran: true, provider: PROVIDER, key: KEY });
+    expect(ctx.signIn.calls).toHaveLength(1);
+    const stored = JSON.parse(readFileSync(ctx.file, "utf8"));
+    expect(stored.accounts).toHaveLength(1);
+    expect(stored.accounts[0].enabled).toBe(true);
+    expect(stored.accounts[0].autoEnabled).toBe(true);
+    expect(stored.accounts[0].lastOutcome).toBe("ok");
   } finally {
     await cleanup(ctx);
+  }
+
+  // Once the user opts out via disable(), tick() must never renew it.
+  const optedOut = await setup({ expiresAt: BASE - 1000 });
+  try {
+    await optedOut.hosting.disable(PROVIDER, KEY);
+    const result = await optedOut.hosting.tick();
+    expect(result.ran).toBe(false);
+    expect(optedOut.signIn.calls).toEqual([]);
+  } finally {
+    await cleanup(optedOut);
   }
 });
 
@@ -1554,5 +1615,317 @@ test("whenIdle waits for runNow and its disk save to complete before returning",
     expect(persisted.accounts[0].history[0].outcome).toBe("ok");
   } finally {
     await cleanup(ctx);
+  }
+});
+
+test("ineligible accounts stay cleanly off across viewOf, inspect, snapshot, and tick with no pausedReason or policy writes", async () => {
+  const cases = [
+    { name: "API key", opts: { type: "api" }, code: "not_renewable" },
+    { name: "no expiry", opts: { expiresAt: null }, code: "no_expiry" },
+    { name: "built-in native", opts: { signedIn: false, readNativeKeys: () => new Set([KEY]) }, code: "not_hostable" },
+    { name: "hostable=false", opts: { hostable: false, methodCategory: "browser" }, code: "not_hostable" },
+    { name: "non-browser methodCategory", opts: { methodCategory: "device" }, code: "not_hostable" },
+    { name: "missing exit", opts: { lastLogin: null }, code: "exit_unknown" },
+  ];
+
+  for (const c of cases) {
+    const ctx = await setup(c.opts);
+    try {
+      const view = await ctx.hosting.viewOf(PROVIDER, KEY);
+      expect(view.enabled, c.name).toBe(false);
+      expect(view.state, c.name).toBe("off");
+      expect(view.pausedReason, c.name).toBeNull();
+
+      const inspected = await ctx.hosting.inspect(PROVIDER, KEY);
+      expect(inspected.eligible, c.name).toBe(false);
+      expect(inspected.reason?.code, c.name).toBe(c.code);
+      expect(inspected.hosting.enabled, c.name).toBe(false);
+      expect(inspected.hosting.state, c.name).toBe("off");
+      expect(inspected.hosting.pausedReason, c.name).toBeNull();
+
+      const snap = await ctx.hosting.snapshot();
+      expect(snap.accounts, c.name).toEqual([]);
+
+      const tickResult = await ctx.hosting.tick();
+      expect(tickResult.ran, c.name).toBe(false);
+      expect(ctx.signIn.calls, c.name).toEqual([]);
+      expect(existsSync(ctx.file), c.name).toBe(false);
+    } finally {
+      await cleanup(ctx);
+    }
+  }
+});
+
+test("explicit disable opt-out clears pausedReason and survives tick and interactive onSignedIn", async () => {
+  const ctx = await setup({
+    expiresAt: BASE - 1000,
+    signIn: fakeSignIn({ state: "error", error: { code: "callback_timeout", message: "timed out" } }),
+  });
+  try {
+    await ctx.hosting.enable(PROVIDER, KEY);
+    await ctx.hosting.runNow(PROVIDER, KEY);
+    await ctx.hosting.whenIdle();
+    expect((await ctx.hosting.viewOf(PROVIDER, KEY)).state).toBe("paused");
+
+    const disabled = await ctx.hosting.disable(PROVIDER, KEY);
+    expect(disabled.enabled).toBe(false);
+    expect(disabled.state).toBe("off");
+    expect(disabled.pausedReason).toBeNull();
+    const stored = JSON.parse(readFileSync(ctx.file, "utf8"));
+    expect(stored.accounts[0].userDisabled).toBe(true);
+    expect(stored.accounts[0].pausedReason).toBeNull();
+
+    // Neither tick() nor interactive onSignedIn() may override an explicit opt-out.
+    expect((await ctx.hosting.tick()).ran).toBe(false);
+    expect(await ctx.hosting.onSignedIn(PROVIDER, KEY)).toBeNull();
+    const after = await ctx.hosting.viewOf(PROVIDER, KEY);
+    expect(after.enabled).toBe(false);
+    expect(after.state).toBe("off");
+    expect(after.pausedReason).toBeNull();
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test("onSignedIn resumes an auto-paused account when eligible again, but preserves legacy opt-out entries without userDisabled", async () => {
+  let signedIn = true;
+  const ctx = await setup({
+    expiresAt: BASE - 1000,
+    readKeys: () => new Set(signedIn ? [KEY] : []),
+    readExpiries: () => (signedIn ? { [KEY]: BASE + 60 * 60 * 1000 } : {}),
+  });
+  try {
+    // 1. Auto-paused by signed_out -> interactive re-sign-in resumes it automatically.
+    await ctx.hosting.enable(PROVIDER, KEY);
+    signedIn = false;
+    await ctx.hosting.tick();
+    expect((await ctx.hosting.viewOf(PROVIDER, KEY))).toMatchObject({
+      enabled: false,
+      state: "paused",
+      pausedReason: "signed_out",
+    });
+
+    signedIn = true;
+    const resumed = await ctx.hosting.onSignedIn(PROVIDER, KEY);
+    expect(resumed).toMatchObject({
+      enabled: true,
+      state: "watching",
+      pausedReason: null,
+      failStreak: 0,
+      expiresAt: BASE + 60 * 60 * 1000,
+    });
+    expect((await ctx.hosting.viewOf(PROVIDER, KEY)).enabled).toBe(true);
+
+    // 2. Legacy persisted opt-out (`enabled: false, pausedReason: null`, no `userDisabled` field):
+    //    must stay off on onSignedIn().
+    writeFileSync(
+      ctx.file,
+      JSON.stringify({
+        version: 1,
+        accounts: [{ provider: PROVIDER, key: KEY, enabled: false, pausedReason: null }],
+      }),
+    );
+    const fresh = createRenewHosting({
+      dataDir: ctx.dataDir,
+      env: ctx.env,
+      signIn: ctx.signIn,
+      store: ctx.store,
+      now: () => BASE,
+      readKeys: () => new Set([KEY]),
+      readEntries: () => ({ [KEY]: { type: "oauth" } }),
+      readExpiries: () => ({ [KEY]: BASE + 60 * 60 * 1000 }),
+    });
+    expect(await fresh.onSignedIn(PROVIDER, KEY)).toBeNull();
+    expect((await fresh.viewOf(PROVIDER, KEY)).enabled).toBe(false);
+    expect((await fresh.viewOf(PROVIDER, KEY)).state).toBe("off");
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test("legacy autoEnabled account quietly demotes to hostable: false on static method incompatibility without pausing", async () => {
+  for (const code of ["not_hostable", "no_browser_method", "method_input_required"]) {
+    const ctx = await setup({
+      expiresAt: BASE - 1000,
+      signIn: fakeSignIn({ state: "error", error: { code, message: `incompatible: ${code}` } }),
+    });
+    try {
+      const firstTick = await ctx.hosting.tick();
+      expect(firstTick).toEqual({ ran: true, provider: PROVIDER, key: KEY });
+      await ctx.hosting.whenIdle();
+
+      // Ledger is updated to hostable: false and the auto-created policy entry is removed.
+      const meta = await readAccountMeta(ctx.dir);
+      expect(meta.hostable).toBe(false);
+      const disk = JSON.parse(readFileSync(ctx.file, "utf8"));
+      expect(disk.accounts).toEqual([]);
+
+      // View is cleanly off with no pausedReason, and future ticks skip silently.
+      const view = await ctx.hosting.viewOf(PROVIDER, KEY);
+      expect(view.enabled).toBe(false);
+      expect(view.state).toBe("off");
+      expect(view.pausedReason).toBeNull();
+      expect((await ctx.hosting.snapshot()).accounts).toEqual([]);
+
+      const secondTick = await ctx.hosting.tick();
+      expect(secondTick.ran).toBe(false);
+      expect(ctx.signIn.calls).toHaveLength(1);
+    } finally {
+      await cleanup(ctx);
+    }
+  }
+});
+
+test("explicitly enabled account pauses on method_input_required, and autoEnabled with prior ok pauses on not_hostable", async () => {
+  // 1. Explicitly enabled (`autoEnabled: false`) -> pauses normally on method_input_required.
+  const explicitCtx = await setup({
+    signIn: fakeSignIn({
+      state: "error",
+      error: { code: "method_input_required", message: "needs enterprise domain" },
+    }),
+  });
+  try {
+    await explicitCtx.hosting.enable(PROVIDER, KEY);
+    await explicitCtx.hosting.runNow(PROVIDER, KEY);
+    await explicitCtx.hosting.whenIdle();
+    const view = await explicitCtx.hosting.viewOf(PROVIDER, KEY);
+    expect(view.enabled).toBe(false);
+    expect(view.state).toBe("paused");
+    expect(view.pausedReason).toBe("method_input_required");
+    expect((await readAccountMeta(explicitCtx.dir)).hostable).toBeUndefined();
+  } finally {
+    await cleanup(explicitCtx);
+  }
+
+  // 2. Auto-enabled account that already succeeded once -> pauses instead of quietly demoting.
+  let failNext = false;
+  let expiresAt = BASE - 1000;
+  const flakySignIn = {
+    calls: [],
+    status: () => ({
+      state: failNext ? "error" : "done",
+      error: failNext ? { code: "not_hostable", message: "method changed" } : null,
+    }),
+    async startSignIn(input) {
+      this.calls.push(input);
+    },
+    whenSettled: () => Promise.resolve(),
+    async cancel() {},
+  };
+  let clock = BASE;
+  const autoPriorOk = await setup({
+    signIn: flakySignIn,
+    now: () => clock,
+    minGapMs: 0,
+    readExpiries: () => ({ [KEY]: expiresAt }),
+  });
+  try {
+    expect((await autoPriorOk.hosting.tick()).ran).toBe(true);
+    expect((await autoPriorOk.hosting.viewOf(PROVIDER, KEY)).lastOutcome).toBe("ok");
+
+    failNext = true;
+    clock = BASE + 60 * 60 * 1000;
+    expiresAt = clock - 1000;
+    expect((await autoPriorOk.hosting.tick()).ran).toBe(true);
+    const view = await autoPriorOk.hosting.viewOf(PROVIDER, KEY);
+    expect(view.enabled).toBe(false);
+    expect(view.state).toBe("paused");
+    expect(view.pausedReason).toBe("not_hostable");
+    expect((await readAccountMeta(autoPriorOk.dir)).hostable).toBeUndefined();
+  } finally {
+    await cleanup(autoPriorOk);
+  }
+});
+
+test("corrupt policy file fails closed across viewOf, inspect, snapshot, runNow, tick, and onSignedIn until overwritten", async () => {
+  const ctx = await setup({ expiresAt: BASE - 1000 });
+  try {
+    mkdirSync(ctx.dataDir, { recursive: true });
+    writeFileSync(ctx.file, "{ broken json");
+    const corrupt = createRenewHosting({
+      dataDir: ctx.dataDir,
+      env: ctx.env,
+      signIn: ctx.signIn,
+      store: ctx.store,
+      now: () => BASE,
+      readKeys: () => new Set([KEY]),
+      readEntries: () => ({ [KEY]: { type: "oauth" } }),
+      readExpiries: () => ({ [KEY]: BASE - 1000 }),
+    });
+
+    expect((await corrupt.viewOf(PROVIDER, KEY)).enabled).toBe(false);
+    expect((await corrupt.inspect(PROVIDER, KEY)).hosting.enabled).toBe(false);
+    expect((await corrupt.snapshot()).accounts).toEqual([]);
+    await expect(corrupt.runNow(PROVIDER, KEY)).rejects.toMatchObject({ code: "not_enabled", status: 409 });
+    expect((await corrupt.tick()).ran).toBe(false);
+    expect(await corrupt.onSignedIn(PROVIDER, KEY)).toBeNull();
+    expect(ctx.signIn.calls).toEqual([]);
+
+    // Explicit enable() overwrites the corrupt file and clears policyCorrupt.
+    const enabled = await corrupt.enable(PROVIDER, KEY);
+    expect(enabled.enabled).toBe(true);
+    expect(enabled.state).toBe("watching");
+  } finally {
+    await cleanup(ctx);
+  }
+});
+
+test("snapshot and tick share one per-call auth read across multiple unpersisted accounts", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "cl-hosting-batch-read-"));
+  const dataDir = join(tmp, "data");
+  const env = { MAGPIE_CLEAN_LOGIN_DATA: dataDir, MAGPIE_CONFIG_DIR: join(tmp, "config") };
+  const keys = ["workbuddy", "workbuddy#2", "workbuddy#3"];
+  let readKeysCalls = 0;
+  let readEntriesCalls = 0;
+  let readExpiriesCalls = 0;
+  let hosting;
+  try {
+    for (const key of keys) {
+      const dir = accountDir(env, PROVIDER, key);
+      await writeAccountMeta(dir, {
+        version: 1,
+        provider: PROVIDER,
+        key,
+        accountId: `acct-${key}`,
+        uid: `u-${key}`,
+        signedInAt: "2026-11-08T10:00:00.000Z",
+        lastLogin: { at: "2026-11-08T10:00:00.000Z", proxyId: null },
+      });
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "identity.json"), JSON.stringify({ fingerprint: { os: "linux" } }));
+    }
+    hosting = createRenewHosting({
+      dataDir,
+      env,
+      signIn: fakeSignIn(),
+      store: { async get() { return null; } },
+      now: () => BASE,
+      readKeys: () => {
+        readKeysCalls += 1;
+        return new Set(keys);
+      },
+      readEntries: () => {
+        readEntriesCalls += 1;
+        return Object.fromEntries(keys.map((k) => [k, { type: "oauth" }]));
+      },
+      readExpiries: () => {
+        readExpiriesCalls += 1;
+        return Object.fromEntries(keys.map((k) => [k, BASE + 60 * 60 * 1000]));
+      },
+    });
+
+    const snap = await hosting.snapshot();
+    expect(snap.accounts).toHaveLength(3);
+    expect(readKeysCalls).toBe(1);
+    expect(readEntriesCalls).toBe(1);
+    expect(readExpiriesCalls).toBe(1);
+
+    await hosting.tick();
+    expect(readKeysCalls).toBe(2);
+    expect(readEntriesCalls).toBe(2);
+    expect(readExpiriesCalls).toBe(2);
+  } finally {
+    await hosting?.whenIdle();
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

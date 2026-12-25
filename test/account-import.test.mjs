@@ -665,3 +665,49 @@ test("importAccounts pre-checks fpgen model cleanly and never leaks host filesys
   expect(text).not.toMatch(/[A-Za-z]:\\|\/fpgen\b/);
   assertNoSecrets(text);
 });
+
+test("imported eligible plugin account defaults to watching while imported ineligible accounts stay cleanly off", async () => {
+  const futureExpiry = Date.now() + 2 * 60 * 60 * 1000;
+  const authWithExpiry = {
+    quill: { ...AUTH_FIXTURE.quill, expires: futureExpiry },
+    "quill#noexp": { ...AUTH_FIXTURE["quill#zz9"] },
+    "demo-ai": { ...AUTH_FIXTURE["demo-ai"] },
+  };
+  const { configDir, env } = await realEnv({
+    auth: authWithExpiry,
+    ledger: false,
+    logins: JSON.stringify(LOGINS_FIXTURE.slice(0, 1)),
+  });
+  await writeFile(
+    join(configDir, "providers.json"),
+    JSON.stringify({
+      providers: [{ id: "quill", proxy: "", accountProxies: { "acct-q": "direct" } }],
+    }),
+  );
+
+  const { deps } = stubDeps();
+  await importAccounts(env, deps);
+  const { api } = await startService(env);
+
+  const listed = await (await api("GET", "/api/accounts")).json();
+  const byKey = Object.fromEntries(listed.accounts.map((a) => [a.key, a]));
+
+  // Imported eligible OAuth account with expiry + exit in providers.json -> default-on watching!
+  expect(byKey.quill.hosting).toMatchObject({
+    enabled: true,
+    state: "watching",
+    pausedReason: null,
+  });
+
+  // Ineligible imported accounts (no expiry, API key, built-in native) -> cleanly off, zero paused banners.
+  for (const key of ["quill#noexp", "demo-ai", NATIVE_KEY]) {
+    expect(byKey[key].hosting, key).toMatchObject({
+      enabled: false,
+      state: "off",
+      pausedReason: null,
+    });
+  }
+
+  const hostingSnap = await (await api("GET", "/api/accounts/hosting")).json();
+  expect(hostingSnap.accounts.map((a) => a.key)).toEqual(["quill"]);
+});

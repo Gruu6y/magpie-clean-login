@@ -1467,4 +1467,174 @@ describe("account browser routes and mutexes", () => {
       rmSync(isoRoot, { recursive: true, force: true });
     }
   });
+
+  test("default-on hosting projects eligible accounts as watching, ineligible as off, respects opt-out, and resumes paused accounts on re-sign-in", async () => {
+    const isoRoot = mkdtempSync(join(tmpdir(), "clean-login-default-on-routes-"));
+    const isoData = join(isoRoot, "data");
+    const isoConfig = join(isoRoot, "config");
+    const isoEnv = {
+      ...process.env,
+      NODE_ENV: "test",
+      MAGPIE_CONFIG_DIR: isoConfig,
+      MAGPIE_CLEAN_LOGIN_DATA: isoData,
+    };
+    let isoService;
+    try {
+      await mkdir(isoConfig, { recursive: true });
+      const futureExpiry = Date.now() + 60 * 60 * 1000;
+      await writeFile(
+        join(isoConfig, "plugin-auth.json"),
+        JSON.stringify({
+          workbuddy: { type: "oauth", accountId: "alpha", uid: "u-alpha", expires: futureExpiry },
+          "workbuddy#api": { type: "api", accountId: "api-acct", uid: "u-api" },
+          "workbuddy#code": { type: "oauth", accountId: "code-acct", uid: "u-code", expires: futureExpiry },
+        }),
+      );
+      await writeFile(
+        join(isoConfig, "providers.json"),
+        JSON.stringify({
+          providers: [
+            {
+              id: "workbuddy",
+              proxy: "",
+              accountProxies: { alpha: "direct", "code-acct": "direct" },
+            },
+          ],
+        }),
+      );
+
+      for (const [key, extra] of [
+        ["workbuddy", { accountId: "alpha", uid: "u-alpha", hostable: true, methodCategory: "browser" }],
+        ["workbuddy#api", { accountId: "api-acct", uid: "u-api" }],
+        ["workbuddy#code", { accountId: "code-acct", uid: "u-code", hostable: false, methodCategory: "device" }],
+      ]) {
+        const dir = accountDir(isoEnv, "workbuddy", key);
+        await writeAccountMeta(dir, {
+          version: 1,
+          provider: "workbuddy",
+          key,
+          signedInAt: "2026-11-24T00:00:00.000Z",
+          lastLogin: { at: "2026-11-24T00:00:00.000Z", proxyId: null },
+          ...extra,
+        });
+        await writeFile(join(dir, "identity.json"), JSON.stringify({ screen: { width: 1440, height: 900 } }));
+      }
+
+      isoService = await startServer({
+        port: 0,
+        dataDir: isoData,
+        env: isoEnv,
+        pluginScanner: {
+          get: () => ({ available: false, providers: [], scanned: false, stale: false, scanning: false, error: null }),
+          warm: () => {},
+        },
+        client: {
+          auth: {
+            set: async () => ({}),
+          },
+        },
+      });
+      const html = await (await fetch(`http://127.0.0.1:${isoService.port}/`)).text();
+      const isoToken = /name="clean-login-token" content="([0-9a-f]+)"/.exec(html)?.[1];
+      const req = (method, path, body) =>
+        fetch(`http://127.0.0.1:${isoService.port}${path}`, {
+          method,
+          headers: {
+            [TOKEN_HEADER]: isoToken,
+            ...(body !== undefined ? { "content-type": "application/json" } : {}),
+          },
+          ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        });
+
+      // 1. GET /api/accounts & GET /api/accounts/hosting show eligible account watching, ineligible off.
+      const accountsBody = await (await req("GET", "/api/accounts")).json();
+      const alpha = accountsBody.accounts.find((a) => a.key === "workbuddy");
+      const apiRow = accountsBody.accounts.find((a) => a.key === "workbuddy#api");
+      const codeRow = accountsBody.accounts.find((a) => a.key === "workbuddy#code");
+      expect(alpha.hosting).toMatchObject({ enabled: true, state: "watching", pausedReason: null });
+      expect(apiRow.hosting).toMatchObject({ enabled: false, state: "off", pausedReason: null });
+      expect(codeRow.hosting).toMatchObject({ enabled: false, state: "off", pausedReason: null });
+
+      const hostingList = await (await req("GET", "/api/accounts/hosting")).json();
+      expect(hostingList.accounts.map((a) => a.key)).toEqual(["workbuddy"]);
+
+      const inspectCode = await (await req("GET", "/api/accounts/workbuddy/workbuddy%23code/hosting")).json();
+      expect(inspectCode.eligible).toBe(false);
+      expect(inspectCode.reason?.code).toBe("not_hostable");
+      expect(inspectCode.hosting.state).toBe("off");
+
+      // 2. Explicit opt-out via POST .../hosting { enabled: false } persists off and survives onSignedIn.
+      const optOut = await req("POST", "/api/accounts/workbuddy/workbuddy/hosting", { enabled: false });
+      expect(optOut.status).toBe(200);
+      expect((await optOut.json()).hosting).toMatchObject({ enabled: false, state: "off", pausedReason: null });
+
+      await isoService.renewHosting.onSignedIn("workbuddy", "workbuddy");
+      const afterOptOutSignIn = await (await req("GET", "/api/accounts/workbuddy/workbuddy/hosting")).json();
+      expect(afterOptOutSignIn.hosting).toMatchObject({ enabled: false, state: "off", pausedReason: null });
+
+      // 3. Re-enable, simulate sign-out pause, then re-sign in -> onSignedIn resumes hosting.
+      await req("POST", "/api/accounts/workbuddy/workbuddy/hosting", { enabled: true });
+      await writeFile(join(isoConfig, "plugin-auth.json"), JSON.stringify({}));
+      await isoService.renewHosting.tick();
+      expect((await (await req("GET", "/api/accounts/workbuddy/workbuddy/hosting")).json()).hosting).toMatchObject({
+        enabled: false,
+        state: "paused",
+        pausedReason: "signed_out",
+      });
+
+      await writeFile(
+        join(isoConfig, "plugin-auth.json"),
+        JSON.stringify({
+          workbuddy: { type: "oauth", accountId: "alpha", uid: "u-alpha", expires: futureExpiry },
+        }),
+      );
+      await isoService.renewHosting.onSignedIn("workbuddy", "workbuddy");
+      expect((await (await req("GET", "/api/accounts/workbuddy/workbuddy/hosting")).json()).hosting).toMatchObject({
+        enabled: true,
+        state: "watching",
+        pausedReason: null,
+      });
+    } finally {
+      await isoService?.close();
+      rmSync(isoRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("startServer tolerates injected partial renewHosting mocks without onSignedIn", async () => {
+    const isoRoot = mkdtempSync(join(tmpdir(), "clean-login-partial-hosting-"));
+    const isoData = join(isoRoot, "data");
+    const isoConfig = join(isoRoot, "config");
+    let isoService;
+    try {
+      await mkdir(isoConfig, { recursive: true });
+      isoService = await startServer({
+        port: 0,
+        dataDir: isoData,
+        env: {
+          ...process.env,
+          NODE_ENV: "test",
+          MAGPIE_CONFIG_DIR: isoConfig,
+          MAGPIE_CLEAN_LOGIN_DATA: isoData,
+        },
+        pluginScanner: {
+          get: () => ({ available: false, providers: [], scanned: false, stale: false, scanning: false, error: null }),
+          warm: () => {},
+        },
+        renewHosting: {
+          snapshot: async () => ({ accounts: [], running: null }),
+          viewOf: async (provider, key) => offView(provider, key),
+        },
+      });
+      const html = await (await fetch(`http://127.0.0.1:${isoService.port}/`)).text();
+      const isoToken = /name="clean-login-token" content="([0-9a-f]+)"/.exec(html)?.[1];
+      const res = await fetch(`http://127.0.0.1:${isoService.port}/api/accounts/hosting`, {
+        headers: { [TOKEN_HEADER]: isoToken },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ accounts: [], running: null });
+    } finally {
+      await isoService?.close();
+      rmSync(isoRoot, { recursive: true, force: true });
+    }
+  });
 });

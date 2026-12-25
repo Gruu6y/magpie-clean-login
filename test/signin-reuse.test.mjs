@@ -157,6 +157,8 @@ test("a claimed identity keeps its key and its pin byte for byte", async () => {
     // The label of the method the sign-in ran under: hosted renewal replays
     // it on multi-method plugins.
     methodLabel: "Provider (browser)",
+    methodCategory: "browser",
+    hostable: true,
     lastLogin: directLogin,
     loginHistory: [directLogin],
   });
