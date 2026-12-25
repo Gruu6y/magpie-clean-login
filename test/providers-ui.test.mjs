@@ -113,22 +113,25 @@ test("magpie provider handover drops inline icons before the 64 KB API limit", (
     "location",
     `${match[0]}; return magpiePayloadFromHash();`,
   )({ hash });
-  const original = {
-    v: 1,
-    ok: true,
-    value: Array.from({ length: 20 }, (_, index) => ({
-      id: `provider-${index}`,
-      name: `Provider ${index}`,
-      icon: { src: `data:image/svg+xml;base64,${"A".repeat(5 * 1024)}` },
-    })),
-  };
-  const hash = `#providers=${encodeURIComponent(JSON.stringify(original))}&boot=1`;
-  expect(JSON.stringify(original).length).toBeGreaterThan(64 * 1024);
+  const providers = Array.from({ length: 20 }, (_, index) => ({
+    id: `provider-${index}`,
+    name: `Provider ${index}`,
+    icon: { src: `data:image/svg+xml;base64,${"A".repeat(5 * 1024)}` },
+  }));
+  const shapes = [
+    { v: 1, ok: true, value: providers },
+    { v: 1, ok: true, value: { providers } },
+  ];
+  for (const original of shapes) {
+    const hash = `#providers=${encodeURIComponent(JSON.stringify(original))}&boot=1`;
+    expect(JSON.stringify(original).length).toBeGreaterThan(64 * 1024);
 
-  const compact = readPayload(hash);
-  expect(JSON.stringify({ magpie: compact }).length).toBeLessThan(64 * 1024);
-  expect(compact.value.every((item) => Object.keys(item).sort().join(",") === "id,name")).toBe(true);
-  expect(normalizeMagpieProviders(compact)).toEqual(normalizeMagpieProviders(original));
+    const compact = readPayload(hash);
+    expect(JSON.stringify({ magpie: compact }).length).toBeLessThan(64 * 1024);
+    const items = Array.isArray(compact.value) ? compact.value : compact.value.providers;
+    expect(items.every((item) => Object.keys(item).sort().join(",") === "id,name")).toBe(true);
+    expect(normalizeMagpieProviders(compact)).toEqual(normalizeMagpieProviders(original));
+  }
 });
 
 test("the provider card wires a type=button add entry, never a submit control", () => {
