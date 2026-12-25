@@ -72,8 +72,9 @@ export function accountView(account) {
   };
 }
 
-// Hosted renewal is off until the user turns it on for one account, so a
-// missing or malformed policy always reads as "off" -- never as enabled.
+// Eligible accounts are enabled by default on the server, while a missing or
+// malformed policy payload still reads safely as "off" -- the client never
+// invents an enabled state on its own.
 export function normalizeHosting(value) {
   const raw = value && typeof value === "object" ? value : {};
   const enabled = raw.enabled === true;
@@ -137,8 +138,8 @@ export function hostingStateLabel(hosting, labels = {}) {
 }
 
 // Tone for that line: a renewal in flight is active, a self-paused policy needs
-// attention, an enabled one is good, and "off" stays neutral -- it is the
-// default, not a problem.
+// attention, an enabled one is good, and "off" stays neutral -- a disabled or
+// ineligible account is not a problem.
 export function hostingTone(hosting) {
   const state = normalizeHosting(hosting).state;
   if (state === "running") return "active";

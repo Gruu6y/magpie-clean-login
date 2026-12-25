@@ -144,6 +144,22 @@ describe("the user guide tab and in-page manual", () => {
     }
   });
 
+  test("section 08 describes default-on hosted renewal in all four languages", () => {
+    const outdated = /默认关闭|預設關閉|off by default|デフォルトはオフ|既定はオフ/i;
+    for (const lang of LANGS) {
+      const section = GUIDE[lang].find((s) => s.n === "08");
+      expect(section).toBeDefined();
+      const prose = [
+        section.title,
+        section.lead,
+        ...section.blocks.flatMap((b) =>
+          b.t === "terms" ? b.items.map((i) => `${i.k}${i.v}`) : b.items || b.text || "",
+        ),
+      ].join("\n");
+      expect(prose).not.toMatch(outdated);
+    }
+  });
+
   test("section 09 points a stuck beginner at the shipped command line", () => {
     for (const lang of Object.keys(GUIDE)) {
       const section = GUIDE[lang].find((s) => s.n === "09");

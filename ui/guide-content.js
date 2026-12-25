@@ -142,18 +142,19 @@ const en = [
   {
     n: "08",
     title: "Hosted renewal: keep one account's renewal in its own fingerprint",
-    lead: "Off by default. When you turn it on for one account, Clean Login takes over that account's renewal: before the credential expires it re-runs that account's own sign-in in the background, with the same fingerprint and the same exit it was signed in with.",
+    lead: "Enabled by default for eligible accounts. Before an eligible credential expires, Clean Login silently re-runs that account's own sign-in in the background with the same pinned fingerprint and the same exit it was signed in with — and you can turn it off for any account at any time.",
     blocks: [
       { t: "ol", items: [
-        "Open the Accounts tab, press Hosted renewal on the row, read which fingerprint and exit it will use, then press Enable hosting.",
-        "Nothing else changes: the account keeps working, and the row shows whether hosting is watching, renewing or paused.",
-        "Renew now tries once immediately, Stop this renewal cancels the one in flight, and you can turn hosting off again at any time.",
+        "Open the Accounts tab and press Renew hosting on any row to inspect which fingerprint, exit, and next renewal time it uses.",
+        "Use Renew now to try once immediately, Stop renewal to cancel a run in flight, or Disable hosting to opt that account out (your choice persists across restarts and manual re-logins until you re-enable it).",
+        "The account row shows whether hosting is on, renewing, paused, or off.",
       ] },
       { t: "terms", items: [
         { k: "Same fingerprint, same exit", v: "The same identity.json, the same persistent profile, and the exit recorded at sign-in. A direct sign-in stays direct." },
+        { k: "Quietly off when ineligible", v: "API keys, non-expiring credentials, built-in/native magpie accounts, OTP/device-code/input-prompt logins, and accounts missing a pinned fingerprint or exit stay off automatically without raising a paused alert." },
         { k: "Renews before it expires", v: "15 minutes early for an hourly credential, about 72 minutes for a daily one, and five days for a fortnight- or month-long one." },
         { k: "No daily cap", v: "Attempts are at least 30 minutes apart. A short-lived credential legitimately needs many renewals a day." },
-        { k: "Off by itself", v: "A verification code, a device code, a changed account, or repeated failures after the credential expired switch hosting off and say why; turn it on again once the account is fixed." },
+        { k: "Auto-pause & auto-resume", v: "A verification code, device code, identity mismatch, or repeated failures after expiry auto-pause hosting and raise the alert banner. Signing in manually again automatically resumes hosting (unless you explicitly disabled it), or you can re-enable it in the dialog." },
       ] },
       { t: "note", text: "Hosting never races magpie's refresh token: it performs a complete sign-in and writes the new credential back through the same path a manual sign-in uses. It never runs at the same time as your own sign-in or an identity check." },
     ],
@@ -323,18 +324,19 @@ const zhHans = [
   {
     n: "08",
     title: "续期托管：让一个账号的续期留在它自己的指纹里",
-    lead: "默认关闭。你为某个账号打开之后，干净登录就接管这个账号的续期：在凭据到期前，用这个账号登录时的同一套指纹、同一条出口，在后台静默重跑一次它自己的登录。",
+    lead: "符合条件的账号默认开启。在凭据到期前，干净登录会用这个账号登录时固化的同一套指纹和同一条出口，在后台静默重跑一次它自己的登录——你也可以随时按账号单独关闭。",
     blocks: [
       { t: "ol", items: [
-        "打开「账号」页，在该行点「托管续期」，看清它会用哪套指纹和出口，再点「开通托管」。",
-        "其余不变：账号照常可用，行内会显示托管是在监控、续期中还是已暂停。",
-        "「立即续期」可以马上试一次，「停止本次续期」可以中止正在跑的那次，随时也能把托管关掉。",
+        "打开「账号」页，在任意账号行点「托管续期」，即可查看它会使用的指纹、出口与下次续期时间。",
+        "「立即续期」可马上尝试一次，「停止续期」可中止正在进行的那次，「关闭托管」可单独退出（关闭状态会跨重启与手动重登保留，直到你重新开启）。",
+        "行内会显示该账号的托管是已开通、续期中、已暂停还是关闭。",
       ] },
       { t: "terms", items: [
         { k: "同一套指纹、同一条出口", v: "同一个 identity.json、同一个持久 profile，以及登录时记下的那条出口；当时是直连就仍然直连。" },
+        { k: "不适用时静默保持关闭", v: "API key、无到期时间、magpie 内置/原生账号、需要验证码/设备码/填表的登录，以及缺少固化指纹或出口的账号，会自动保持关闭且不触发暂停提醒。" },
         { k: "到期前续", v: "一小时期的凭据提前 15 分钟，一天期约提前 72 分钟，半月或月期提前 5 天。" },
         { k: "不设每日上限", v: "两次尝试至少间隔 30 分钟；有效期短的凭据一天本来就要续很多次。" },
-        { k: "会自己关闭", v: "遇到验证码、设备码、账号已变，或凭据过期后仍连续失败，托管会自动关闭并写明原因；修好后重新开通即可。" },
+        { k: "自动暂停与自动恢复", v: "遇到验证码、设备码、账号身份不一致，或凭据过期后仍连续失败，托管会自动暂停并弹出顶部提醒；手动重新登录后会自动恢复（除非你已主动关闭），也可以在对话框里重新开启。" },
       ] },
       { t: "note", text: "托管不会去抢 magpie 的 refresh token：它走的是一次完整登录，新凭据经与手动登录完全相同的路径写回。它也不会和你的手动登录或身份检测同时进行。" },
     ],
@@ -504,18 +506,19 @@ const zhHant = [
   {
     n: "08",
     title: "續期託管：讓一個帳號的續期留在它自己的指紋裡",
-    lead: "預設關閉。你為某個帳號開啟之後，乾淨登入就接管這個帳號的續期：在憑證到期前，用這個帳號登入時的同一套指紋、同一條出口，在背景靜默重跑一次它自己的登入。",
+    lead: "符合條件的帳號預設開啟。在憑證到期前，乾淨登入會用這個帳號登入時固化的同一套指紋和同一條出口，在背景靜默重跑一次它自己的登入——你也可以隨時依帳號單獨關閉。",
     blocks: [
       { t: "ol", items: [
-        "開啟「帳號」頁，在該列點「託管續期」，看清它會用哪套指紋和出口，再點「開通託管」。",
-        "其餘不變：帳號照常可用，列內會顯示託管是在監控、續期中還是已暫停。",
-        "「立即續期」可以馬上試一次，「停止本次續期」可以中止正在跑的那次，隨時也能把託管關掉。",
+        "開啟「帳號」頁，在任意帳號列點「託管續期」，即可查看它會使用的指紋、出口與下次續期時間。",
+        "「立即續期」可馬上嘗試一次，「停止續期」可中止正在進行的那次，「關閉託管」可單獨退出（關閉狀態會跨重啟與手動重登保留，直到你重新開啟）。",
+        "列內會顯示該帳號的託管是已開通、續期中、已暫停還是關閉。",
       ] },
       { t: "terms", items: [
         { k: "同一套指紋、同一條出口", v: "同一個 identity.json、同一個持久 profile，以及登入時記下的那條出口；當時是直連就仍然直連。" },
+        { k: "不適用時靜默保持關閉", v: "API key、無到期時間、magpie 內建/原生帳號、需要驗證碼/裝置碼/填表的登入，以及缺少固化指紋或出口的帳號，會自動保持關閉且不觸發暫停提醒。" },
         { k: "到期前續", v: "一小時期的憑證提前 15 分鐘，一天期約提前 72 分鐘，半月或月期提前 5 天。" },
         { k: "不設每日上限", v: "兩次嘗試至少間隔 30 分鐘；有效期短的憑證一天本來就要續很多次。" },
-        { k: "會自己關閉", v: "遇到驗證碼、裝置碼、帳號已變，或憑證過期後仍連續失敗，託管會自動關閉並寫明原因；修好後重新開通即可。" },
+        { k: "自動暫停與自動恢復", v: "遇到驗證碼、裝置碼、帳號身分不一致，或憑證過期後仍連續失敗，託管會自動暫停並彈出頂部提醒；手動重新登入後會自動恢復（除非你已主動關閉），也可以在對話框裡重新開啟。" },
       ] },
       { t: "note", text: "託管不會去搶 magpie 的 refresh token：它走的是一次完整登入，新憑證經與手動登入完全相同的路徑寫回。它也不會和你的手動登入或身分檢測同時進行。" },
     ],
@@ -684,21 +687,22 @@ const ja = [
   },
   {
     n: "08",
-    title: "託管更新: 1 アカウントの更新をその指紋の中に保つ",
-    lead: "既定はオフです。1 つのアカウントでオンにすると、クリーンログインがそのアカウントの更新を引き継ぎます。資格情報が切れる前に、そのアカウントのログイン時と同じ指紋・同じ出口で、バックグラウンドで静かにログインし直します。",
+    title: "更新ホスティング: 1 アカウントの更新をその指紋の中に保つ",
+    lead: "対象アカウントではデフォルトでオンです。資格情報が切れる前に、クリーンログインがそのアカウントの固定された指紋とログイン時の出口を使ってバックグラウンドで静かにログインし直します。アカウントごとにいつでもオフにできます。",
     blocks: [
       { t: "ol", items: [
-        "「アカウント」タブを開き、その行の「託管更新」を押し、使う指紋と出口を確認してから「託管を有効にする」を押します。",
-        "ほかは変わりません。アカウントはそのまま使え、行には監視中・更新中・一時停止のどれかが表示されます。",
-        "「今すぐ更新」で一度だけ試し、「今回の更新を停止」で実行中のものを中止でき、いつでもオフに戻せます。",
+        "「アカウント」タブを開き、任意の行の「更新ホスティング」を押すと、使う指紋・出口・次回の更新時刻を確認できます。",
+        "「今すぐ更新」で一度だけ試し、「更新を停止」で実行中のものを中止でき、「ホスティングをオフ」で個別に無効化できます（設定は再起動や手動再ログインの後も記憶され、再びオンにするまで維持されます）。",
+        "各行にはオン・更新中・一時停止・オフの状態が表示されます。",
       ] },
       { t: "terms", items: [
         { k: "同じ指紋・同じ出口", v: "同じ identity.json、同じ永続プロファイル、そしてログイン時に記録した出口。直接接続なら直接接続のままです。" },
+        { k: "対象外は静かにオフ", v: "API キー、期限のない資格情報、magpie 内蔵／ネイティブアカウント、確認コード・デバイスコード・追加入力が必要なログイン、固定指紋や出口のないアカウントは、停止通知を出さずに自動でオフのまま保たれます。" },
         { k: "期限前に更新", v: "1 時間の資格情報は 15 分前、1 日なら約 72 分前、半月・月単位なら 5 日前です。" },
         { k: "1 日の上限なし", v: "試行は少なくとも 30 分空けます。短命な資格情報は 1 日に何度も更新が必要だからです。" },
-        { k: "自動でオフ", v: "確認コード、デバイスコード、アカウントの変化、期限切れ後の連続失敗があると、理由を書いて自動でオフになります。直したらもう一度オンにしてください。" },
+        { k: "自動停止と自動再開", v: "確認コード、デバイスコード、アカウントの不一致、期限切れ後の連続失敗があると自動で一時停止し、上部に通知を表示します。手動で再ログインすると自動で再開します（明示的にオフにした場合を除く）が、ダイアログから手動でオンに戻すこともできます。" },
       ] },
-      { t: "note", text: "託管は magpie の refresh token を奪いません。完全なログインを行い、手動ログインと同じ経路で新しい資格情報を書き戻します。手動ログインや身分チェックと同時には動きません。" },
+      { t: "note", text: "更新ホスティングは magpie の refresh token を奪いません。完全なログインを行い、手動ログインと同じ経路で新しい資格情報を書き戻します。手動ログインや身分チェックと同時には動きません。" },
     ],
   },
   {

@@ -207,6 +207,16 @@ test("both READMEs still document renewing a fingerprint", async () => {
   expect(en).toContain("reuses the old fingerprint");
 });
 
+test("both READMEs document hosted renewal as default-on for eligible accounts", () => {
+  const outdated = /默认关闭|默认全关|預設關閉|預設全關|off by default|no global enable-all/i;
+  expect(zh).not.toMatch(outdated);
+  expect(en).not.toMatch(outdated);
+  expect(zh).toContain("默认开启续期托管");
+  expect(en).toContain("Renew hosting enabled by default");
+  expect(zh).toContain("accounts hosting disable");
+  expect(en).toContain("accounts hosting disable");
+});
+
 test("both READMEs explain every file flagged as network access by magpie's local rule check", () => {
   expect(zh).toContain("本地规则检查");
   expect(en).toContain("local rule check");
