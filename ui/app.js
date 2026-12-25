@@ -3366,14 +3366,22 @@ function closeSignInDialog() {
 }
 
 // The launcher forwards magpie's provider list in the navigation hash. It is
-// untrusted input: a bad parse falls back to the local list. The raw payload
-// is posted to the service for normalization; the real shape of
-// `providers:list` has not been verified on this machine.
+// untrusted input: a bad parse falls back to the local list. Only the fields
+// consumed by the service are posted back: inline icons and other metadata can
+// otherwise push a large provider list past the service's 64 KB body limit.
 function magpiePayloadFromHash() {
   try {
     const raw = new URLSearchParams(String(location.hash || "").replace(/^#/, "")).get("providers");
     if (!raw) return null;
-    return JSON.parse(raw);
+    const payload = JSON.parse(raw);
+    if (payload && Array.isArray(payload.value)) {
+      payload.value = payload.value.map((item) =>
+        item && typeof item === "object" && !Array.isArray(item)
+          ? { id: item.id, name: item.name }
+          : item,
+      );
+    }
+    return payload;
   } catch {
     return null;
   }

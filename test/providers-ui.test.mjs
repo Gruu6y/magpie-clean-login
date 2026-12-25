@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PROVIDERS, publicProvider } from "../lib/provider-registry.mjs";
-import { mergeProviderSources } from "../lib/provider-sources.mjs";
+import { mergeProviderSources, normalizeMagpieProviders } from "../lib/provider-sources.mjs";
 import {
   PLUGIN_SCAN_POLL_INTERVAL_MS,
   PLUGIN_SCAN_POLL_MAX_ATTEMPTS,
@@ -104,6 +104,31 @@ test("a still-running plugin scan is polled, a settled or failed one is not", ()
   expect(PLUGIN_SCAN_POLL_MAX_ATTEMPTS).toBeLessThanOrEqual(30);
   expect(PLUGIN_SCAN_POLL_INTERVAL_MS).toBeGreaterThanOrEqual(1000);
   expect(PLUGIN_SCAN_POLL_INTERVAL_MS).toBeLessThanOrEqual(2000);
+});
+
+test("magpie provider handover drops inline icons before the 64 KB API limit", () => {
+  const match = /function magpiePayloadFromHash\(\) \{[\s\S]*?\n\}/.exec(app);
+  expect(match).toBeTruthy();
+  const readPayload = (hash) => new Function(
+    "location",
+    `${match[0]}; return magpiePayloadFromHash();`,
+  )({ hash });
+  const original = {
+    v: 1,
+    ok: true,
+    value: Array.from({ length: 20 }, (_, index) => ({
+      id: `provider-${index}`,
+      name: `Provider ${index}`,
+      icon: { src: `data:image/svg+xml;base64,${"A".repeat(5 * 1024)}` },
+    })),
+  };
+  const hash = `#providers=${encodeURIComponent(JSON.stringify(original))}&boot=1`;
+  expect(JSON.stringify(original).length).toBeGreaterThan(64 * 1024);
+
+  const compact = readPayload(hash);
+  expect(JSON.stringify({ magpie: compact }).length).toBeLessThan(64 * 1024);
+  expect(compact.value.every((item) => Object.keys(item).sort().join(",") === "id,name")).toBe(true);
+  expect(normalizeMagpieProviders(compact)).toEqual(normalizeMagpieProviders(original));
 });
 
 test("the provider card wires a type=button add entry, never a submit control", () => {
