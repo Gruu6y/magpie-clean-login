@@ -3374,12 +3374,24 @@ function magpiePayloadFromHash() {
     const raw = new URLSearchParams(String(location.hash || "").replace(/^#/, "")).get("providers");
     if (!raw) return null;
     const payload = JSON.parse(raw);
-    if (payload && Array.isArray(payload.value)) {
-      payload.value = payload.value.map((item) =>
-        item && typeof item === "object" && !Array.isArray(item)
-          ? { id: item.id, name: item.name }
-          : item,
-      );
+    const compactItem = (item) =>
+      item && typeof item === "object" && !Array.isArray(item)
+        ? { id: item.id, name: item.name }
+        : item;
+    const compactList = (list) => (Array.isArray(list) ? list.map(compactItem) : list);
+    const compactValue = (value) => {
+      if (Array.isArray(value)) return compactList(value);
+      if (value && typeof value === "object") {
+        for (const key of ["providers", "names", "items"]) {
+          if (Array.isArray(value[key])) value[key] = compactList(value[key]);
+        }
+      }
+      return value;
+    };
+    if (Array.isArray(payload)) return compactList(payload);
+    if (payload && typeof payload === "object") {
+      if ("value" in payload) payload.value = compactValue(payload.value);
+      else compactValue(payload);
     }
     return payload;
   } catch {
