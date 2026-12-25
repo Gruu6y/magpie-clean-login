@@ -104,6 +104,7 @@ async function harness(overrides = {}) {
     writeFlowMarker: overrides.writeFlowMarker,
     clearFlowMarker: overrides.clearFlowMarker,
     syncAccountProxy: overrides.syncAccountProxy,
+    onSignInSuccess: overrides.onSignInSuccess,
   });
   return { dir, env, entries, client, clientCalls, browser, state, controller };
 }
@@ -1397,4 +1398,158 @@ test("egressUnsupported clears SOCKS5 when supportsSignInEgress is provided whil
   expect(egressUnsupported(http, bridgedEgress)).toBe(false);
   expect(egressUnsupported(socks5, bridgedEgress)).toBe(false);
   expect(egressUnsupported(socks4, bridgedEgress)).toBe(true);
+});
+
+test("interactive sign-in persists methodCategory and hostable into account.json across flow kinds", async () => {
+  // 1. Plain browser flow -> methodCategory: "browser", hostable: true
+  {
+    const { env, controller } = await harness();
+    await controller.startSignIn({ provider: "workbuddy" });
+    await controller.whenSettled();
+    const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+    expect(meta.methodCategory).toBe("browser");
+    expect(meta.hostable).toBe(true);
+  }
+
+  // 2. Browser flow with select-only prompt -> still hostable: true (select uses default when silent)
+  {
+    const selectMethod = {
+      type: "oauth",
+      label: "Team (browser)",
+      prompts: [
+        {
+          type: "select",
+          key: "site",
+          message: "Site",
+          options: [{ label: "Global", value: "global" }],
+        },
+      ],
+      authorize: async () => ({
+        url: "https://provider/signin",
+        instructions: "Sign in in browser",
+        method: "auto",
+        callback: async () => success(),
+      }),
+    };
+    const { env, controller } = await harness({ methods: [selectMethod] });
+    await controller.startSignIn({ provider: "workbuddy", methodInputs: { site: "global" } });
+    await controller.whenSettled();
+    const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+    expect(meta.methodCategory).toBe("browser");
+    expect(meta.hostable).toBe(true);
+  }
+
+  // 3. Browser flow with required text/password methodInputs -> hostable: false
+  {
+    const formBrowserMethod = {
+      type: "oauth",
+      label: "Enterprise (browser)",
+      prompts: [{ type: "text", key: "domain", message: "Enterprise domain" }],
+      authorize: async () => ({
+        url: "https://provider/signin",
+        instructions: "Sign in in browser",
+        method: "auto",
+        callback: async () => success(),
+      }),
+    };
+    const { env, controller } = await harness({ methods: [formBrowserMethod] });
+    await controller.startSignIn({ provider: "workbuddy", methodInputs: { domain: "acme.example" } });
+    await controller.whenSettled();
+    const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+    expect(meta.methodCategory).toBe("browser");
+    expect(meta.hostable).toBe(false);
+  }
+
+  // 4. `method: "code"` flow with HTTP URL -> hostable: false even after submitCode() clears codeRequired
+  {
+    const codeUrlMethod = {
+      type: "oauth",
+      label: "Code flow",
+      authorize: async () => ({
+        url: "https://provider/signin",
+        instructions: "Open the page and paste the token",
+        method: "code",
+        callback: async () => success(),
+      }),
+    };
+    const { env, controller } = await harness({ methods: [codeUrlMethod] });
+    await controller.startSignIn({ provider: "workbuddy" });
+    expect(controller.status().codeRequired).toBe(true);
+    await controller.submitCode("123456");
+    expect(controller.status().codeRequired).toBe(false);
+    await controller.whenSettled();
+    const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+    expect(meta.hostable).toBe(false);
+  }
+
+  // 5. Device-code flow -> methodCategory: "device", hostable: false
+  {
+    const deviceMethod = {
+      type: "oauth",
+      label: "Device login",
+      authorize: async () => ({
+        url: "https://provider/device",
+        instructions: "Enter device code ABCD-1234 in the browser",
+        method: "auto",
+        callback: async () => success(),
+      }),
+    };
+    const { env, controller } = await harness({ methods: [deviceMethod] });
+    await controller.startSignIn({ provider: "workbuddy" });
+    await controller.whenSettled();
+    const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+    expect(meta.methodCategory).toBe("device");
+    expect(meta.hostable).toBe(false);
+  }
+
+  // 6. Local-session flow -> methodCategory: "local", hostable: false
+  {
+    const localMethod = {
+      type: "oauth",
+      label: "Sign in with Google",
+      authorize: async () => ({
+        url: "",
+        instructions: "",
+        method: "auto",
+        callback: async () => success(),
+      }),
+    };
+    const { env, controller } = await harness({ methods: [localMethod] });
+    await controller.startSignIn({ provider: "workbuddy" });
+    await controller.whenSettled();
+    const meta = await readAccountMeta(accountDir(env, "workbuddy", "workbuddy"));
+    expect(meta.methodCategory).toBe("local");
+    expect(meta.hostable).toBe(false);
+  }
+});
+
+test("onSignInSuccess runs best-effort after interactive sign-in and never on silent renewals", async () => {
+  const seen = [];
+  const { controller } = await harness({
+    onSignInSuccess: async (info) => {
+      seen.push(info);
+    },
+  });
+
+  await controller.startSignIn({ provider: "workbuddy" });
+  await controller.whenSettled();
+  expect(controller.status().state).toBe("done");
+  expect(seen).toEqual([{ provider: "workbuddy", key: "workbuddy" }]);
+
+  // Silent hosted renewal must NOT invoke onSignInSuccess.
+  await controller.startSignIn({ provider: "workbuddy", account: { key: "workbuddy" }, silent: true });
+  await controller.whenSettled();
+  expect(controller.status().state).toBe("done");
+  expect(seen).toHaveLength(1);
+
+  // A throwing onSignInSuccess must never fail a completed interactive sign-in.
+  const { controller: resilient } = await harness({
+    onSignInSuccess: async () => {
+      throw new Error("hook boom");
+    },
+  });
+  await resilient.startSignIn({ provider: "workbuddy" });
+  await resilient.whenSettled();
+  expect(resilient.status().state).toBe("done");
+  expect(resilient.status().error).toBeNull();
 });
