@@ -341,3 +341,19 @@ test("account browser status and exitChanged styles ship in style.css", () => {
   expect(css).toContain(".account-browser-box");
   expect(css).toContain(".account-browser-status.is-warn");
 });
+
+test("hosted renewal copy reflects default-on behavior and maps method_input_required", () => {
+  const outdated = /默认关闭|預設關閉|off by default|デフォルトはオフ|既定はオフ/i;
+  for (const lang of LOCALES) {
+    for (const key of ["accountHostingTitle", "accountHostingDialogCopy", "accountHostingGuardNote"]) {
+      expect(messages[lang][key]).not.toMatch(outdated);
+    }
+  }
+  expect(messages.ja.accountHostingTitle).not.toContain("託管");
+  expect(messages.ja.accountHostingDialogCopy).not.toContain("託管");
+  expect(messages.ja.accountHostingGuardNote).not.toContain("託管");
+  expect(app).toContain('method_input_required: "accountHostingReasonNotHostable"');
+  expect(html).not.toMatch(outdated);
+  expect(app).not.toMatch(outdated);
+  expect(view).not.toMatch(outdated);
+});

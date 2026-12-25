@@ -71,7 +71,7 @@ With one account, that is fine. **With the second account, linking risk starts p
 | Browser identity | All accounts share one fingerprint & cookies | Dedicated persistent profile & pinned fingerprint per account |
 | Sign-in & daily exit | Follows system / magpie global setting | Sign-in uses your chosen proxy, then auto-syncs to magpie's per-account exit (hot-reloaded) |
 | Sign out & back in | Easily looks like a brand-new machine | Keeps the profile and **reuses the old fingerprint** |
-| Credential renewal | Refreshed through one shared runtime | Optional per-account **Renew hosting** silently signs in again on the same fingerprint & exit before expiry |
+| Credential renewal | Refreshed through one shared runtime | **Renew hosting enabled by default** for eligible accounts — silently signs in again on the same fingerprint & exit before expiry (can be disabled per account) |
 
 <a id="why"></a>
 
@@ -209,13 +209,13 @@ Switch to **Accounts** to inspect each account's pinned fingerprint, credential 
 - **Multi-flow & native sign-in support:** Supports OAuth browser flows, device codes, SMS/email one-time codes (with timeout cleanup and profile protection while waiting), multi-method selection, and magpie built-in native sign-ins (`codex` / `copilot` / `gemini`) inside the isolated Camoufox browser with the selected proxy, pinned/rotatable identity, `userCode` display, and callback auto-capture (while uninstalled market providers guide you to install first).
 - **Scrubbed issue reporting:** **Report a problem** builds a credential-free, allowlisted GitHub Issue body locally for full preview before opening GitHub (see [docs/reporting.md](docs/reporting.md)).
 
-### Renew hosting (off by default, opt-in per account)
+### Renew hosting (enabled by default for eligible accounts, opt-out per account)
 
-- **Off by default — no global enable-all switch:** Renewal is only taken over after you open **Renew hosting** for a specific account on the **Accounts** tab and click **Enable hosting**.
+- **Enabled by default, disable per account anytime:** Accounts with a pinned fingerprint, resolvable exit, expiry time, and browser-hostable sign-in have hosted renewal enabled by default. API keys, non-expiring credentials, built-in/native logins, OTP/device-code/input-prompt flows, and accounts missing a fingerprint or exit stay quietly off without paused alerts. You can turn hosting off for any account in its **Renew hosting** dialog or via CLI `accounts hosting disable`; that opt-out persists across restarts and manual re-logins until you re-enable it.
 - **Silent renewal on the same fingerprint & exit:** Before the credential expires, Clean Login runs a headless complete sign-in for that account — reusing the exact same `identity.json`, persistent profile, and recorded exit (direct stays direct) — and writes the new credential back to magpie through the same lock as manual sign-in.
 - **Never races magpie's refresh token:** Hosted renewal performs a full sign-in (authorize → callback) rather than consuming refresh tokens; if magpie refreshes first, Clean Login reads the updated expiry and defers automatically.
 - **Adaptive lead time by credential lifetime:** ~1-hour credentials start 15 minutes early; ~1-day credentials start ~72 minutes early (5%, clamped to 15 min – 12 h); ≥10-day credentials start **5 days early** to leave plenty of retry headroom.
-- **Guardrails & auto-pause:** Strictly serialized (never runs concurrently with manual sign-ins or identity checks); ≥30-minute gap between attempts for the same account with **no daily cap**; pre-expiry transient errors back off and retry instead of shutting off; auto-pauses and surfaces a top banner only when human interaction is required (CAPTCHA / device code / OTP), when the returned account identity mismatches the pinned account, or after repeated failures past expiry.
+- **Guardrails & auto-pause:** Strictly serialized (never runs concurrently with manual sign-ins or identity checks); ≥30-minute gap between attempts for the same account with **no daily cap**; pre-expiry transient errors back off and retry instead of shutting off; auto-pauses and surfaces a top banner only when human interaction is required (CAPTCHA / device code / OTP), when the returned account identity mismatches the pinned account, or after repeated failures past expiry. Signing in manually again resumes hosting automatically (unless you explicitly disabled it), or you can re-enable it in the dialog.
 - The dialog supports **Renew now**, **Stop this run**, and **Disable hosting**, and retains the last 10 renewal records.
 
 ![Renew hosting dialog: enabled account, credential expiry, pinned exit and fingerprint, and renewal history](assets/screenshot-hosting-en.png)
@@ -346,7 +346,7 @@ All `/api/*` routes require `x-clean-login-token: <token>`, and **state-changing
 | Latency shows a leading `~` | Only the TLS handshake finished without an HTTP response (often a WAF block) — not a full request latency. Consider trying another exit. |
 | A signed-in account looks like a new machine / want a genuinely new one | An ordinary sign-in again **reuses the old fingerprint**; verify the pinned ID on **Accounts**. To deliberately switch to a brand-new machine, click **Renew fingerprint** on the signed-in row to draw a new fingerprint and clear the old profile while keeping the account and credentials. |
 | Identity check returned grade `C`–`F` (`C` / `D` / `E` / `F`) | That exit looks dirty — pick another proxy exit and sign in again. |
-| Renew hosting auto-paused | Open **Renew hosting** on that row to inspect the reason (CAPTCHA / device code / OTP required, account identity mismatch, or repeated post-expiry failures), resolve it, and re-enable manually. |
+| Renew hosting auto-paused | Open **Renew hosting** on that row to inspect the reason (CAPTCHA / device code / OTP required, account identity mismatch, or repeated post-expiry failures); signing in manually again resumes hosting automatically (unless you disabled it), or you can re-enable it in the dialog. |
 | `assets.json` reports recovery from corruption | Invalid JSON on load is automatically quarantined to a `.corrupt` backup (`assets.json.corrupt.*`) and recovered with an empty store so you can rescue data from the backup file manually. |
 | Anything else | Open an [issue](https://github.com/Gruu6y/magpie-clean-login/issues) with expected behavior, actual result, affected provider/proxy, and scrubbed screenshots. **Never paste real tokens, cookies, or proxy passwords.** |
 

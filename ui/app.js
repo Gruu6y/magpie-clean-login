@@ -4535,9 +4535,9 @@ function accountRow(account) {
   status.className = `proxy-status${view.signedIn ? " ok" : ""}`;
   status.textContent = view.signedIn ? text.accountSignedIn : text.accountSignedOut;
   statusCell.append(status);
-  // Hosted renewal is off until the user turns it on for this one account, so
-  // the row says which it is instead of leaving people to guess whether
-  // anything is watching the credential.
+  // Hosted renewal is enabled by default for eligible accounts, while
+  // user-disabled or ineligible accounts show "off", so the row says which
+  // state applies instead of leaving people to guess.
   const hostingLine = document.createElement("small");
   hostingLine.className = `account-hosting-line is-${hostingTone(view.hosting)}`;
   hostingLine.textContent = hostingStateLabel(view.hosting, {
@@ -5533,10 +5533,10 @@ function cleanupAccountDetail() {
 
 // --- account hosting dialog -----------------------------------------------
 //
-// One dialog per account. It reads the stored policy plus whether enabling is
-// even possible, and every action is one explicit POST for this one account.
-// There is no bulk switch and nothing enables itself: the only way hosting
-// turns on is the user clicking the button below.
+// One dialog per account. It reads the stored policy plus whether hosting is
+// eligible. Eligible accounts are enabled by default; each action here is one
+// explicit POST for this single account (opt out/disable, run now, cancel, or
+// re-enable).
 
 const HOSTING_REASON_KEYS = {
   not_signed_in: "accountHostingReasonNotSignedIn",
@@ -5546,6 +5546,7 @@ const HOSTING_REASON_KEYS = {
   exit_unknown: "accountHostingReasonExitUnknown",
   exit_missing: "accountHostingReasonExitMissing",
   not_hostable: "accountHostingReasonNotHostable",
+  method_input_required: "accountHostingReasonNotHostable",
   callback_timeout: "accountHostingReasonCallbackTimeout",
   identity_mismatch: "accountHostingReasonIdentityMismatch",
   account_not_found: "accountHostingReasonAccountNotFound",

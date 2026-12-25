@@ -1460,8 +1460,8 @@ main { flex: 1; }
 }
 
 /* Hosted renewal is a second fact under the signed-in badge, so it gets its
-   own line rather than running into the status word. "off" is the default and
-   stays neutral; only a self-paused policy asks for attention. */
+   own line rather than running into the status word. "off" (user-disabled or
+   ineligible) stays neutral; only a self-paused policy asks for attention. */
 .account-hosting-line {
   display: block;
   margin-top: 3px;

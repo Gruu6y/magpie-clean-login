@@ -746,8 +746,9 @@
     </div>
   </dialog>
 
-  <!-- Hosted renewal. Off by default: nothing here enables itself, and the
-       enable button acts on exactly the one account the dialog was opened for.
+  <!-- Hosted renewal. Enabled by default for eligible accounts; each control
+       acts on exactly the one account the dialog was opened for (allowing
+       per-account opt-out, manual run, cancel, or re-enable).
        Every control is type="button": magpie's sandbox has no allow-forms. -->
   <dialog id="account-hosting-dialog" class="dialog">
     <div class="dialog-head">
