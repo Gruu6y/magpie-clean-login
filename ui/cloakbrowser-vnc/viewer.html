@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <meta name="cloak-token" content="__CLOAK_TOKEN__">
+  <meta name="cloakbrowser-version" content="__BROWSER_VERSION__">
+  <title>CloakBrowser</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="viewer.js"></script>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="toolbar">
+      <div class="identity">
+        <span class="browser-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <path d="M3 9h18"></path>
+            <path d="M7 6.5h.01"></path>
+            <path d="M10 6.5h.01"></path>
+          </svg>
+        </span>
+        <span class="identity-copy">
+          <strong>CloakBrowser</strong>
+          <span class="version">__BROWSER_VERSION__</span>
+        </span>
+        <span class="status" id="status" data-phase="idle">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-text">准备中</span>
+        </span>
+      </div>
+
+      <div class="controls">
+        <div class="countdown" aria-live="off">
+          <span class="countdown-label">自动关闭</span>
+          <strong id="countdown">--:--</strong>
+        </div>
+        <button id="reset" class="button secondary" type="button" title="重置 10 分钟倒计时" aria-label="刷新 10 分钟倒计时">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <path d="M21 3v6h-6"></path>
+          </svg>
+          <span>刷新倒计时</span>
+        </button>
+        <button id="restart" class="button primary" type="button" title="重新启动 CloakBrowser" aria-label="重新启动 CloakBrowser" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+            <path d="M21 3v6h-6"></path>
+          </svg>
+          <span>重启浏览器</span>
+        </button>
+        <button id="close" class="button danger" type="button" title="关闭 CloakBrowser" aria-label="关闭 CloakBrowser" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="4" y="4" width="16" height="16" rx="2"></rect>
+            <path d="m9 9 6 6"></path>
+            <path d="m15 9-6 6"></path>
+          </svg>
+          <span>关闭浏览器</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="stage" aria-label="CloakBrowser 远程桌面">
+      <div id="screen" tabindex="-1"></div>
+      <div class="overlay" id="overlay">
+        <div class="spinner" id="spinner" aria-hidden="true"></div>
+        <p class="overlay-title" id="overlay-title">正在启动 CloakBrowser</p>
+        <p class="overlay-copy" id="overlay-copy">正在准备本地 CloakBrowser 和虚拟桌面。</p>
+      </div>
+    </section>
+
+    <p class="sr-only" id="announcer" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

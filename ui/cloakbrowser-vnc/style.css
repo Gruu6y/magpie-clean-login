@@ -1,0 +1,372 @@
+:root {
+  color-scheme: dark;
+  --bg: #0a0a0b;
+  --toolbar: #111113;
+  --stage: #050506;
+  --fg: #f4f4f5;
+  --muted: #9b9ba3;
+  --line: rgba(255, 255, 255, 0.11);
+  --button: rgba(255, 255, 255, 0.045);
+  --button-hover: rgba(255, 255, 255, 0.085);
+  --accent: #7dd3c7;
+  --accent-ink: #06201d;
+  --ok: #58c690;
+  --warn: #e5b45b;
+  --danger: #ef767a;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f3f0;
+  --toolbar: #fbfbf8;
+  --stage: #161719;
+  --fg: #18181b;
+  --muted: #67676f;
+  --line: rgba(24, 24, 27, 0.13);
+  --button: rgba(24, 24, 27, 0.045);
+  --button-hover: rgba(24, 24, 27, 0.085);
+  --accent: #177f74;
+  --accent-ink: #f7fffd;
+  --ok: #178252;
+  --warn: #a05d00;
+  --danger: #b9363e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+button {
+  font: inherit;
+}
+
+.app-shell {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  min-height: 58px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 9px 12px 9px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--toolbar);
+}
+
+.identity,
+.controls,
+.button,
+.status,
+.countdown {
+  display: flex;
+  align-items: center;
+}
+
+.identity {
+  min-width: 0;
+  gap: 10px;
+}
+
+.browser-mark {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--accent);
+  background: var(--button);
+}
+
+.browser-mark svg {
+  width: 19px;
+  height: 19px;
+}
+
+.identity-copy {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+
+.identity-copy strong {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.version {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status {
+  gap: 6px;
+  margin-left: 2px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.status[data-phase="starting"] .status-dot {
+  background: var(--warn);
+  animation: pulse 1s ease-in-out infinite alternate;
+}
+
+.status[data-phase="running"] .status-dot {
+  background: var(--ok);
+}
+
+.status[data-phase="error"] .status-dot {
+  background: var(--danger);
+}
+
+.controls {
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.countdown {
+  gap: 8px;
+  min-width: 108px;
+  justify-content: flex-end;
+  padding: 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.countdown-label {
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.countdown strong {
+  min-width: 42px;
+  font-size: 13px;
+  font-weight: 650;
+  text-align: right;
+}
+
+.button {
+  min-height: 34px;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--fg);
+  background: var(--button);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+  white-space: nowrap;
+}
+
+.button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--fg) 24%, transparent);
+  background: var(--button-hover);
+}
+
+.button:active:not(:disabled) {
+  opacity: 0.78;
+}
+
+.button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.button:disabled {
+  cursor: wait;
+  opacity: 0.5;
+}
+
+.button.primary {
+  border-color: transparent;
+  color: var(--accent-ink);
+  background: var(--accent);
+}
+
+.button.danger {
+  color: var(--danger);
+}
+
+.button.danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, var(--button));
+}
+
+.button svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+
+.stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--stage);
+}
+
+#screen {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 28px;
+  text-align: center;
+  background: color-mix(in srgb, var(--stage) 94%, transparent);
+}
+
+.overlay[hidden] {
+  display: none;
+}
+
+.overlay-title {
+  max-width: 620px;
+  margin: 0;
+  color: #f5f5f5;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.overlay-copy {
+  max-width: 560px;
+  margin: 0;
+  color: #a8a8af;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.spinner {
+  width: 24px;
+  height: 24px;
+  border: 2px solid rgba(255, 255, 255, 0.16);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+.spinner[hidden] {
+  display: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes pulse {
+  to { opacity: 0.35; }
+}
+
+@media (max-width: 720px) {
+  .toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 10px;
+  }
+
+  .identity,
+  .controls {
+    width: 100%;
+  }
+
+  .controls {
+    justify-content: flex-end;
+  }
+
+  .countdown {
+    margin-right: auto;
+    justify-content: flex-start;
+    padding-left: 0;
+  }
+}
+
+@media (max-width: 430px) {
+  .status {
+    display: none;
+  }
+
+  .button span {
+    display: none;
+  }
+
+  .button {
+    width: 38px;
+    padding: 6px;
+  }
+
+  .countdown {
+    min-width: 70px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .status-dot {
+    animation: none;
+  }
+}
